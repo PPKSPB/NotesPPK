@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Специфичные для NotesPPK
+notes_data.json.bak
+notes_data.json.bak2
+notes_data.json.bak3
+*.tmp
