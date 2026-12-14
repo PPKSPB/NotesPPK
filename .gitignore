@@ -231,3 +231,9 @@ app_settings.json
 notes_data.json
 notes_sync.json
 yd_token.json
+*.bak*
+!NotesPPK.spec
+
+# Локальные артефакты и личные данные — не для репозитория
+.vs/
+snapshots/
