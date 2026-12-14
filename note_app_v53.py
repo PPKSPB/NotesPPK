@@ -332,29 +332,22 @@ import urllib.parse
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox
 
-_BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
-DATA_FILE = os.path.join(_BASE_DIR, "notes_data.json")
-OLD_DATA_FILE = os.path.join(_BASE_DIR, "заметки_data.json")
-TOKEN_FILE = os.path.join(_BASE_DIR, "yd_token.json")
-SYNC_FILE = os.path.join(_BASE_DIR, "notes_sync.json")
-SETTINGS_FILE = os.path.join(_BASE_DIR, "app_settings.json")
-
-REMOTE_DIR = "/NotesPPK"
-REMOTE_PATH = REMOTE_DIR + "/notes_data.json"
-APP_VERSION = "v52"
-
-API_ROOT = "https://cloud-api.yandex.net/v1/disk"
-REQUEST_TIMEOUT = 10  # секунд на любой сетевой запрос
-
-# подсказка в пустом поле поиска (светло-серым; при вводе исчезает)
-SEARCH_PLACEHOLDER = "Поиск…"
-SEARCH_PH_COLOR = "#a0a0a0"
-
-
-def resource_path(name):
-    """Путь к ресурсу: рядом с exe/скриптом или внутри one-file бандла PyInstaller."""
-    base = getattr(sys, "_MEIPASS", _BASE_DIR)
-    return os.path.join(base, name)
+# Шаг 1 модульного рефакторинга: глобальные константы, пути, шрифты,
+# темы оформления и тайминги вынесены в модуль config.py (уровень L0).
+# Все прежние имена остаются в пространстве имён этого модуля — ссылки
+# в остальном коде менять не нужно.
+from config import (
+    _BASE_DIR, DATA_FILE, OLD_DATA_FILE, TOKEN_FILE, SYNC_FILE, SETTINGS_FILE,
+    BACKUP_FILES, SNAPSHOT_DIR, SNAPSHOT_KEEP, resource_path, ICON_FILE,
+    APP_VERSION, REMOTE_DIR, REMOTE_PATH, API_ROOT, REQUEST_TIMEOUT,
+    SEARCH_PLACEHOLDER, SEARCH_PH_COLOR,
+    WINDOW_GEOMETRY, WIN_COL_W_DEFAULT, WIN_COL_W_MIN, WIN_COL_W_MAX,
+    MIN_WINDOW_EXTRA_WIDTH, MIN_WINDOW_HEIGHT, LIST_HEIGHT,
+    FONT_BANNER, FONT_HEADER, FONT_EDITOR, FONT_MONO_DIALOG, FONT_DIALOG_LABEL,
+    UNDO_LIMIT,
+    IDLE_PUSH_MS, REDRAW_MS, SEARCH_RECOUNT_MS, RETRY_PUSH_MS, RETRY_STARTUP_MS,
+    THEMES,
+)
 
 
 def migrate_old_file():
@@ -515,7 +508,7 @@ def update_settings(updates):
 
 # ---------- данные: устойчивая загрузка и проверка структуры ----------
 
-BACKUP_FILES = [DATA_FILE + ".bak", DATA_FILE + ".bak2", DATA_FILE + ".bak3"]
+# Кольцо резервных копий — BACKUP_FILES в config.py
 
 
 def rotate_data_backups():
@@ -532,10 +525,6 @@ def rotate_data_backups():
         shutil.copy2(DATA_FILE, bak1)
     except OSError:
         pass  # резерв не критичен — не мешаем основной работе
-
-
-SNAPSHOT_DIR = os.path.join(_BASE_DIR, "snapshots")
-SNAPSHOT_KEEP = 7  # сколько суточных снимков хранить
 
 
 def daily_snapshot():
@@ -943,76 +932,7 @@ def read_token():
         return None
 
 
-# ---------- темы оформления (v51) ----------
-# Каждая тема — словарь цветов. «standard» повторяет вид v50: там, где
-# в v50 цветов не задавалось (системные умолчания), используются системные
-# константы Windows; жёсткие цвета v50 (баннер, поиск, редактор) сохранены.
-THEMES = {
-    "standard": {
-        "win_bg": "SystemButtonFace", "win_fg": "SystemButtonText",
-        "text_bg": "SystemWindow", "text_fg": "SystemWindowText",
-        "editor_disabled_bg": "#f2f2f2",
-        "select_bg": "SystemHighlight", "select_fg": "SystemHighlightText",
-        "insert": "SystemWindowText",
-        "entry_bg": "SystemWindow", "entry_fg": "SystemWindowText",
-        "search_entry_fg": "#000000", "placeholder": "#a0a0a0",
-        "tree_bg": "SystemWindow", "tree_fg": "SystemWindowText",
-        "btn_bg": "SystemButtonFace", "btn_fg": "SystemButtonText",
-        "btn_active": "SystemButtonFace",
-        "strip_bg": "#e6e6e6", "strip_corner": "#d4d4d4",
-        "link": "#1155cc", "hint_fg": "#555555",
-        "search_hit": "#fff3a0", "search_cur": "#ffc78f",
-        "banner_green": "#d9f2d9", "banner_yellow": "#fdf3d0",
-        "banner_red": "#fbd9d9", "banner_gray": "#ececec",
-        "banner_fg": "#1f1f1f", "banner_red_fg": "#8a1f1f",
-        "menu_bg": "SystemButtonFace", "menu_fg": "SystemButtonText",
-        "menu_active_bg": "SystemHighlight",
-        "menu_active_fg": "SystemHighlightText",
-        "menu_disabled": "#a0a0a0", "status_fg": "SystemButtonText",
-    },
-    "day": {
-        "win_bg": "#faf7f0", "win_fg": "#33332d",
-        "text_bg": "#fffdf7", "text_fg": "#2d2d28",
-        "editor_disabled_bg": "#efe9dc",
-        "select_bg": "#f5d76e", "select_fg": "#33332d",
-        "insert": "#2d2d28",
-        "entry_bg": "#fffdf7", "entry_fg": "#2d2d28",
-        "search_entry_fg": "#2d2d28", "placeholder": "#b0a58c",
-        "tree_bg": "#fffdf7", "tree_fg": "#2d2d28",
-        "btn_bg": "#f3ead6", "btn_fg": "#33332d",
-        "btn_active": "#e8dcb8",
-        "strip_bg": "#e8dfc9", "strip_corner": "#d8cba8",
-        "link": "#0b5cd5", "hint_fg": "#7a7260",
-        "search_hit": "#ffe9a0", "search_cur": "#ffcf8f",
-        "banner_green": "#d8f0cf", "banner_yellow": "#fdf0c8",
-        "banner_red": "#fbd6d0", "banner_gray": "#efeadd",
-        "banner_fg": "#33332d", "banner_red_fg": "#9c2f22",
-        "menu_bg": "#faf7f0", "menu_fg": "#33332d",
-        "menu_active_bg": "#f0e4c4", "menu_active_fg": "#33332d",
-        "menu_disabled": "#b0a58c", "status_fg": "#33332d",
-    },
-    "night": {
-        "win_bg": "#1e1e1e", "win_fg": "#dcdcdc",
-        "text_bg": "#1e1e1e", "text_fg": "#dcdcdc",
-        "editor_disabled_bg": "#262626",
-        "select_bg": "#2d5a8a", "select_fg": "#ffffff",
-        "insert": "#dcdcdc",
-        "entry_bg": "#252526", "entry_fg": "#dcdcdc",
-        "search_entry_fg": "#dcdcdc", "placeholder": "#777777",
-        "tree_bg": "#1e1e1e", "tree_fg": "#dcdcdc",
-        "btn_bg": "#333333", "btn_fg": "#dcdcdc",
-        "btn_active": "#454545",
-        "strip_bg": "#333333", "strip_corner": "#3d3d3d",
-        "link": "#6cb6ff", "hint_fg": "#9a9a9a",
-        "search_hit": "#4a4426", "search_cur": "#6b4a2a",
-        "banner_green": "#1f3a1f", "banner_yellow": "#4a3f14",
-        "banner_red": "#4a1f1f", "banner_gray": "#2d2d2d",
-        "banner_fg": "#dcdcdc", "banner_red_fg": "#ff9a9a",
-        "menu_bg": "#252526", "menu_fg": "#dcdcdc",
-        "menu_active_bg": "#3d5a80", "menu_active_fg": "#ffffff",
-        "menu_disabled": "#777777", "status_fg": "#dcdcdc",
-    },
-}
+# Темы оформления — THEMES в config.py (шаг 1 модульного рефакторинга).
 
 
 class _SnapText(tk.Text):
@@ -1043,10 +963,10 @@ class NotesApp:
     def __init__(self, root):
         self.root = root
         self.root.title("NotesPPK")
-        self.root.geometry("1100x650")
+        self.root.geometry(WINDOW_GEOMETRY)
 
         try:
-            self.root.iconbitmap(resource_path("totoro.ico"))
+            self.root.iconbitmap(ICON_FILE)
         except (tk.TclError, OSError):
             pass
 
@@ -1065,12 +985,15 @@ class NotesApp:
         if self.startup_mode not in ("none", "oldest", "newest", "popular"):
             self.startup_mode = "none"
         # память окна: ширина колонок, размер/положение окна, развёрнутое состояние
-        col_w = settings.get("col_w", 175)
-        self.win_col_w = col_w if isinstance(col_w, int) and 120 <= col_w <= 400 else 175
+        col_w = settings.get("col_w", WIN_COL_W_DEFAULT)
+        self.win_col_w = (col_w if isinstance(col_w, int)
+                          and WIN_COL_W_MIN <= col_w <= WIN_COL_W_MAX
+                          else WIN_COL_W_DEFAULT)
         # минимальный размер окна: две колонки списков + место для редактора
         # и полосы прокрутки по ширине; шапка, статусная строка, заголовок
         # колонки и три кнопки плюс несколько строк списка — по высоте
-        self.root.minsize(self.win_col_w * 2 + 340, 400)
+        self.root.minsize(self.win_col_w * 2 + MIN_WINDOW_EXTRA_WIDTH,
+                          MIN_WINDOW_HEIGHT)
         geo = settings.get("geometry")
         if isinstance(geo, str):
             self._apply_geometry(geo)
@@ -1102,7 +1025,7 @@ class NotesApp:
         self._press_idx = None        # точка нажатия мыши (отличать клик от выделения)
         self._undo_stack = []         # снимки для Ctrl+Z (свой стек, не встроенный Tk)
         self._redo_stack = []         # снимки для повтора (Ctrl+Y)
-        self._undo_limit = 200        # глубина истории отмены
+        self._undo_limit = UNDO_LIMIT  # глубина истории отмены (config.py)
         self._last_state = None       # последнее известное состояние редактора
         self._last_edit_kind = None   # тип последней правки (для склейки группы)
         self._last_edit_ts = 0.0      # время последней правки (для склейки группы)
@@ -1159,7 +1082,7 @@ class NotesApp:
         # баннер синхронизации (Entry — текст можно выделить и скопировать)
         self.banner = tk.Entry(header, justify="center", state="readonly",
                                readonlybackground="#ececec", relief="flat",
-                               bd=0, font=("Segoe UI", 9))
+                               bd=0, font=FONT_BANNER)
         self.banner.pack(side="left", fill="both", expand=True, padx=(4, 0))
         # клик — выделить весь текст, Ctrl+C — копировать
         self.banner.bind("<Button-1>", lambda e: (self.banner.select_range(0, "end"),
@@ -1194,8 +1117,8 @@ class NotesApp:
             b.pack(fill="x", pady=2)
             self.section_btns.append(b)
 
-        ttk.Label(left_col, text="Разделы", font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        self.section_tree = ttk.Treeview(left_col, show="tree", height=25)
+        ttk.Label(left_col, text="Разделы", font=FONT_HEADER).pack(anchor="w")
+        self.section_tree = ttk.Treeview(left_col, show="tree", height=LIST_HEIGHT)
         # ширина задаётся не виджету, а его колонке #0
         self.section_tree.column("#0", width=col_w, stretch=False)
         self.section_tree.pack(fill="both", expand=True)
@@ -1218,8 +1141,7 @@ class NotesApp:
             b.pack(fill="x", pady=2)
             self.note_btns.append(b)
 
-        self.notes_header = ttk.Label(mid_col, text="Заметки",
-                                      font=("Segoe UI", 11, "bold"))
+        self.notes_header = ttk.Label(mid_col, text="Заметки", font=FONT_HEADER)
         self.notes_header.pack(anchor="w")
 
         # поле поиска: над списком заметок; при наборе список перестраивается.
@@ -1256,7 +1178,7 @@ class NotesApp:
         # встроенная в Tk история капризничала при блокировках и сбросах,
         # выдавая при Ctrl+Z «мусорные» пробелы и переводы строк
         self.editor = _SnapText(right, wrap="word", undo=False,
-                                font=("Consolas", 11), spacing2=2)
+                                font=FONT_EDITOR, spacing2=2)
         # подключение перехватчика правок: без этой строки _pre_edit_hook
         # остаётся None, курсор в снимок «до правки» не попадает, и Ctrl+Z
         # возвращает его в позицию загрузки («1.0»), а не на место правки
@@ -1362,8 +1284,8 @@ class NotesApp:
             return
         sx, sy, w0, h0 = self._rz_start
         dx, dy = event.x_root - sx, event.y_root - sy
-        min_w = self.win_col_w * 2 + 340
-        min_h = 400
+        min_w = self.win_col_w * 2 + MIN_WINDOW_EXTRA_WIDTH
+        min_h = MIN_WINDOW_HEIGHT
         new_w = max(min_w, w0 + dx) if mode in ("h", "b") else w0
         new_h = max(min_h, h0 + dy) if mode in ("v", "b") else h0
         try:
@@ -2039,7 +1961,7 @@ class NotesApp:
             if undo_stack and undo_stack[-1][0] == snap[0]:
                 return  # текст не менялся (стрелки, модификаторы)
             undo_stack.append(snap)
-            if len(undo_stack) > 200:
+            if len(undo_stack) > UNDO_LIMIT:
                 undo_stack.pop(0)
             redo_stack.clear()
 
@@ -2074,7 +1996,7 @@ class NotesApp:
                     # v49: вырезка/вставка попадают в историю диалога —
                     # Ctrl+Z после вставки откатывает ровно вставку
                     undo_stack.append(snapshot())
-                    if len(undo_stack) > 200:
+                    if len(undo_stack) > UNDO_LIMIT:
                         undo_stack.pop(0)
                     redo_stack.clear()
                 return self._entry_ctrl_key(event)
@@ -2571,7 +2493,7 @@ class NotesApp:
         # раздела уже видит новое слово
         if self._search_job is not None:
             self.root.after_cancel(self._search_job)
-        self._search_job = self.root.after(self.SEARCH_RECOUNT_MS, self._search_recount)
+        self._search_job = self.root.after(SEARCH_RECOUNT_MS, self._search_recount)
 
     def _cancel_search_job(self):
         if self._search_job is not None:
@@ -2596,7 +2518,7 @@ class NotesApp:
         if self._edit_recount_job is not None:
             self.root.after_cancel(self._edit_recount_job)
         self._edit_recount_job = self.root.after(
-            self.SEARCH_RECOUNT_MS, self._edit_recount)
+            SEARCH_RECOUNT_MS, self._edit_recount)
 
     def _edit_recount(self):
         """Отложенный пересчёт после правки заметки (v47): список
@@ -2877,7 +2799,7 @@ class NotesApp:
         по длинному тексту на каждую клавишу подтормаживал набор).
         Статус «изменено» и учёт правок при этом остаются мгновенными."""
         self._cancel_redraw_job()
-        self._redraw_job = self.root.after(self.REDRAW_MS, self._editor_redraw)
+        self._redraw_job = self.root.after(REDRAW_MS, self._editor_redraw)
 
     def _editor_redraw(self):
         """Отложенный пересчёт ссылок и подсветки поиска."""
@@ -3114,7 +3036,7 @@ class NotesApp:
         if self._startup_retry_job is not None:
             self.root.after_cancel(self._startup_retry_job)
         self._startup_retry_job = self.root.after(
-            self.RETRY_STARTUP_MS, self._retry_startup_sync)
+            RETRY_STARTUP_MS, self._retry_startup_sync)
 
     def _retry_startup_sync(self):
         self._startup_retry_job = None
@@ -3351,11 +3273,9 @@ class NotesApp:
         except Exception as e:
             return False, str(e)
 
-    IDLE_PUSH_MS = 10000  # пауза без правок, после которой выгружаем на Диск
-    REDRAW_MS = 300          # пауза после последней правки перед пересчётом ссылок/подсветки (v46)
-    SEARCH_RECOUNT_MS = 250  # пауза после набора запроса перед пересчётом результатов поиска (v46)
-    RETRY_PUSH_MS = 15000  # пауза авто-повтора выгрузки после сбоя связи
-    RETRY_STARTUP_MS = 3000  # пауза авто-повтора стартовой синхронизации (v44)
+    # Тайминги (IDLE_PUSH_MS, REDRAW_MS, SEARCH_RECOUNT_MS, RETRY_PUSH_MS,
+    # RETRY_STARTUP_MS) теперь заданы в config.py и доступны как имена
+    # модуля; обращения self.<имя> заменены на прямые ссылки.
 
     def _ready_edit_after_fail(self, reason):
         """Сбой выгрузки во время работы: красный баннер с причиной,
@@ -3370,7 +3290,7 @@ class NotesApp:
     def _schedule_retry(self):
         if self._retry_job is not None:
             self.root.after_cancel(self._retry_job)
-        self._retry_job = self.root.after(self.RETRY_PUSH_MS, self._retry_push)
+        self._retry_job = self.root.after(RETRY_PUSH_MS, self._retry_push)
 
     def _net_ok(self):
         """Дешёвая проверка связи: не тратить запросы API, пока сеть недоступна."""
@@ -3444,7 +3364,7 @@ class NotesApp:
             return
         if self._push_job is not None:
             self.root.after_cancel(self._push_job)
-        self._push_job = self.root.after(self.IDLE_PUSH_MS, self._idle_push)
+        self._push_job = self.root.after(IDLE_PUSH_MS, self._idle_push)
 
     def _idle_push(self):
         self._push_job = None
@@ -3662,7 +3582,7 @@ class NotesApp:
                 return time.strftime("%d.%m.%Y %H:%M", time.localtime(ts))
             except (OverflowError, OSError, TypeError, ValueError):
                 return "?"
-        tk.Label(frm, justify="left", anchor="w", font=("Courier New", 9),
+        tk.Label(frm, justify="left", anchor="w", font=FONT_MONO_DIALOG,
                  text=(f"   на Яндекс Диске:  изменена {fmt(remote_note.get('modified'))}\n"
                        f"   локально:   изменена {fmt(local_note.get('modified'))} "
                        "(ваши правки)")).pack(anchor="w", pady=(8, 2))
@@ -4065,7 +3985,7 @@ class NotesApp:
         dlg.geometry("560x180")
         self._center_dialog(dlg, 560, 180)
         ttk.Label(dlg, text="Вставьте OAuth-токен Яндекс Диска (строка вида y0_…):",
-                  font=("Segoe UI", 10)).pack(anchor="w", padx=12, pady=(14, 6))
+                  font=FONT_DIALOG_LABEL).pack(anchor="w", padx=12, pady=(14, 6))
         entry = ttk.Entry(dlg, width=70)
         entry.pack(padx=12, pady=4)
         entry.bind("<Control-KeyPress>", self._entry_ctrl_key)  # вставка в любой раскладке (v48)
