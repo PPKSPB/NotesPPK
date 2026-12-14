@@ -317,7 +317,6 @@ Python 3.8+, только стандартная библиотека.
 import json
 import os
 import sys
-import shutil
 import copy
 import queue
 import socket
@@ -337,8 +336,7 @@ from tkinter import ttk, simpledialog, messagebox
 # Все прежние имена остаются в пространстве имён этого модуля — ссылки
 # в остальном коде менять не нужно.
 from config import (
-    _BASE_DIR, DATA_FILE, OLD_DATA_FILE, TOKEN_FILE, SYNC_FILE, SETTINGS_FILE,
-    BACKUP_FILES, SNAPSHOT_DIR, SNAPSHOT_KEEP, resource_path, ICON_FILE,
+    _BASE_DIR, DATA_FILE, resource_path, ICON_FILE,
     APP_VERSION, REMOTE_DIR, REMOTE_PATH, API_ROOT, REQUEST_TIMEOUT,
     SEARCH_PLACEHOLDER, SEARCH_PH_COLOR,
     WINDOW_GEOMETRY, WIN_COL_W_DEFAULT, WIN_COL_W_MIN, WIN_COL_W_MAX,
@@ -350,14 +348,18 @@ from config import (
 )
 
 
-def migrate_old_file():
-    """Переименовывает старый файл данных в новое имя, если новый ещё не создан."""
-    if os.path.exists(OLD_DATA_FILE) and not os.path.exists(DATA_FILE):
-        try:
-            os.rename(OLD_DATA_FILE, DATA_FILE)
-        except OSError:
-            shutil.copy2(OLD_DATA_FILE, DATA_FILE)
-
+# Шаг 2 модульного рефакторинга: вся локальная файловая и JSON-логика
+# (notes_data.json, app_settings.json, notes_sync.json, yd_token.json)
+# вынесена в модуль storage.py (уровень L1). Имена функций прежние —
+# вызовы в остальном коде менять не нужно.
+from storage import (
+    migrate_old_file, load_settings, save_settings, update_settings,
+    rotate_data_backups, daily_snapshot, write_data_file,
+    load_data_raw, validate_data, fill_missing_modified,
+    load_sync_info, save_sync_info, read_token, save_token,
+    remove_credentials,
+    _iter_sections, _notes_index, _base_key, _baseline_snapshot,
+)
 
 migrate_old_file()
 
@@ -478,184 +480,9 @@ def _url_for_browser(url):
         return url
 
 
-def load_settings():
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            s = json.load(f)
-        return s if isinstance(s, dict) else {}
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
-        return {}
-
-
-def save_settings(settings):
-    try:
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump(settings, f, ensure_ascii=False, indent=2)
-    except OSError:
-        pass  # без настроек приложение всё равно работает с умолчаниями
-
-
-def update_settings(updates):
-    """Точечное обновление настроек: меняет только перечисленные ключи,
-    прочие (например, «Заметка на старте») не затираются."""
-    settings = load_settings()
-    if isinstance(settings, dict):
-        settings.update(updates)
-    else:
-        settings = dict(updates)
-    save_settings(settings)
-
-
-# ---------- данные: устойчивая загрузка и проверка структуры ----------
-
-# Кольцо резервных копий — BACKUP_FILES в config.py
-
-
-def rotate_data_backups():
-    """Сдвигает кольцо резервных копий перед перезаписью основного файла:
-    bak (свежая) ← bak2 ← bak3 ← текущий файл."""
-    if not os.path.exists(DATA_FILE):
-        return
-    bak1, bak2, bak3 = BACKUP_FILES
-    try:
-        if os.path.exists(bak2):
-            os.replace(bak2, bak3)
-        if os.path.exists(bak1):
-            os.replace(bak1, bak2)
-        shutil.copy2(DATA_FILE, bak1)
-    except OSError:
-        pass  # резерв не критичен — не мешаем основной работе
-
-
-def daily_snapshot():
-    """Суточный снимок базы (v46): первая запись за день копирует ещё не
-    перезаписанный notes_data.json в snapshots/notes_ГГГГ-ММ-ДД.json —
-    точка отката на вчерашний день (кольцо .bak слишком короткое: три
-    правки уже затирают его). Хранятся последние SNAPSHOT_KEEP снимков.
-    Самое первое создание базы снимок не фиксирует — нечего сохранять.
-    Ошибка снимка работу не блокирует."""
-    try:
-        if os.path.exists(DATA_FILE):
-            snap = os.path.join(SNAPSHOT_DIR,
-                                f"notes_{time.strftime('%Y-%m-%d')}.json")
-            if not os.path.exists(snap):
-                os.makedirs(SNAPSHOT_DIR, exist_ok=True)
-                shutil.copy2(DATA_FILE, snap)
-        # подрезка старых снимков выполняется при каждом вызове, а не только
-        # при создании нового — иначе накопившееся лишнее живёт до завтра
-        try:
-            names = os.listdir(SNAPSHOT_DIR)
-        except OSError:
-            names = []
-        old = sorted(n for n in names
-                     if re.fullmatch(r"notes_\d{4}-\d{2}-\d{2}\.json", n))
-        for name in old[:-SNAPSHOT_KEEP]:
-            try:
-                os.remove(os.path.join(SNAPSHOT_DIR, name))
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-
-def write_data_file(data):
-    """Атомарно записывает notes_data.json: сначала во временный файл,
-    затем мгновенная замена. Перед записью сдвигаются резервные копии.
-    flush/fsync — внутри блока записи (hotfix v45: раньше были после закрытия
-    файла, и каждая запись падала). Если на диске уже ровно это содержимое —
-    запись пропускается (кольцо копий не разбавляется дублями).
-    Возвращает True при успехе."""
-    tmp = DATA_FILE + ".tmp"
-    try:
-        try:
-            new_text = json.dumps(data, ensure_ascii=False, indent=2)
-        except (TypeError, ValueError):
-            return False   # данные несериализуемы — писать нечего
-        try:
-            with open(DATA_FILE, "r", encoding="utf-8") as f:
-                if f.read() == new_text:
-                    return True   # на диске уже ровно это
-        except (OSError, ValueError):
-            pass
-        daily_snapshot()  # v46: снимок ДО сдвига копий — фиксирует вчерашнее состояние
-        rotate_data_backups()
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(new_text)
-            f.flush()
-            os.fsync(f.fileno())  # данные дойдут до диска даже при пропадании питания
-        os.replace(tmp, DATA_FILE)
-        return True
-    except (OSError, TypeError, ValueError):
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass   # временный файл не остаётся мусором
-        return False
-
-
-def _parse_data_text(raw):
-    """Разбирает текст JSON (со слоями сериализации) в список или None."""
-    obj = raw
-    for _ in range(3):
-        try:
-            obj = json.loads(obj)
-        except (json.JSONDecodeError, ValueError):
-            return None
-        if not isinstance(obj, str):
-            break
-    return obj if isinstance(obj, list) else None
-
-
-def load_data_raw():
-    """Читает notes_data.json; если JSON сериализован слоями — распаковывает.
-    Если основной файл не читается или повреждён — пробует резервные копии
-    от свежей к старой; если ни один не подошёл, возвращает пустой список."""
-    for path in [DATA_FILE] + BACKUP_FILES:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = f.read()
-        except (FileNotFoundError, OSError, ValueError):
-            continue
-        parsed = _parse_data_text(raw)
-        if parsed is not None:
-            return parsed
-    return []
-
-
-def validate_data(data):
-    """Оставляет только корректные разделы и заметки — защита от битых файлов."""
-    if not isinstance(data, list):
-        return []
-    sections, seen = [], set()
-    for s in data:
-        if not isinstance(s, dict):
-            continue
-        name = s.get("name")
-        if not isinstance(name, str) or not name.strip() or name in seen:
-            continue
-        notes = []
-        raw_notes = s.get("notes")
-        if isinstance(raw_notes, list):
-            for n in raw_notes:
-                if isinstance(n, dict) and isinstance(n.get("title"), str):
-                    text = n.get("text")
-                    entry = {"title": n["title"],
-                             "text": text if isinstance(text, str) else ""}
-                    if isinstance(n.get("modified"), (int, float)):
-                        entry["modified"] = float(n["modified"])
-                    sessions = n.get("edit_sessions")
-                    if isinstance(sessions, list):
-                        sessions = [float(t) for t in sessions
-                                    if isinstance(t, (int, float))]
-                        if sessions:
-                            entry["edit_sessions"] = sessions
-                    notes.append(entry)
-        entry = {"name": name, "notes": notes}
-        if isinstance(s.get("modified"), (int, float)):
-            entry["modified"] = float(s["modified"])
-        seen.add(name)
-        sections.append(entry)
-    return sections
+# Настройки приложения (app_settings.json), кольцо резервных копий,
+# суточные снимки, атомарная запись и чтение notes_data.json —
+# в storage.py (шаг 2 модульного рефакторинга).
 
 
 # латинские и кириллические буквы, неразличимые на экране
@@ -713,61 +540,9 @@ def _section_mtime(sec):
                [n.get("modified", 0.0) for n in sec["notes"]])
 
 
-def fill_missing_modified(data, default_ts):
-    """Проставляет дату изменения тем, у кого её нет (старые файлы данных):
-    заметкам и разделам — дату файла данных как приближение."""
-    for s in data:
-        if not isinstance(s.get("modified"), (int, float)):
-            s["modified"] = default_ts
-        for n in s["notes"]:
-            if not isinstance(n.get("modified"), (int, float)):
-                n["modified"] = default_ts
-    return data
-
-
-def load_sync_info():
-    try:
-        with open(SYNC_FILE, "r", encoding="utf-8") as f:
-            info = json.load(f)
-        return info if isinstance(info, dict) else {}
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
-        return {}
-
-def _iter_sections(data):
-    """Список словарей-разделов из базы (данные — список разделов)."""
-    if not isinstance(data, list):
-        return []
-    return [s for s in data
-            if isinstance(s, dict) and isinstance(s.get("notes"), list)]
-
-
-def _notes_index(data):
-    """Индекс заметок базы по ключу (раздел, заголовок)."""
-    m = {}
-    for s in _iter_sections(data):
-        for n in s.get("notes", []):
-            if isinstance(n, dict) and isinstance(n.get("title"), str):
-                m[(s.get("name", ""), n["title"])] = n
-    return m
-
-
-def _base_key(key):
-    """Ключ заметки в снимке базовой линии: раздел и заголовок через
-    разделитель \x1f (в JSON ключи — строки)."""
-    return key[0] + "\x1f" + key[1]
-
-
-def _baseline_snapshot(data):
-    """Снимок заметок для базовой линии (v50): {ключ: [текст, дата]} —
-    состояние на момент последней успешной синхронизации. С ним сравниваются
-    обе стороны, чтобы честно увидеть «изменено и там, и там»."""
-    snap = {}
-    for s in _iter_sections(data):
-        for n in s.get("notes", []):
-            if isinstance(n, dict) and isinstance(n.get("title"), str):
-                snap[_base_key((s.get("name", ""), n["title"]))] = [
-                    n.get("text") or "", n.get("modified") or 0.0]
-    return snap
+# Помощники структуры базы (разделы/заметки/ключи базовой линии) и
+# состояние синхронизации — в storage.py; план слияния ниже использует
+# их через импорт.
 
 
 def plan_merge(local, remote, baseline=None):
@@ -910,26 +685,8 @@ def _merge_apply(data, remote, download_keys, resolutions, delete_keys=()):
     return count, deleted
 
 
-def save_sync_info(info, data=None):
-    """Сохранить состояние синхронизации. С данными (v50) — обновить снимок
-    заметок (базовую линию) из переданной базы."""
-    if data is not None:
-        info = dict(info)
-        info["notes_baseline"] = _baseline_snapshot(data)
-    try:
-        with open(SYNC_FILE, "w", encoding="utf-8") as f:
-            json.dump(info, f, ensure_ascii=False)
-    except OSError:
-        pass
-
-
-def read_token():
-    try:
-        with open(TOKEN_FILE, "r", encoding="utf-8") as f:
-            token = f.read().strip()
-        return token if token else None
-    except (FileNotFoundError, OSError):
-        return None
+# Состояние синхронизации (notes_sync.json) и токен Яндекс Диска —
+# в storage.py (шаг 2 модульного рефакторинга).
 
 
 # Темы оформления — THEMES в config.py (шаг 1 модульного рефакторинга).
@@ -3996,11 +3753,9 @@ class NotesApp:
             if not token:
                 messagebox.showinfo("Пустой токен", "Вставьте токен, полученный на oauth.yandex.ru.")
                 return
-            try:
-                with open(TOKEN_FILE, "w", encoding="utf-8") as f:
-                    f.write(token)
-            except OSError as e:
-                messagebox.showerror("Ошибка", f"Не удалось сохранить токен:\n{e}")
+            err = save_token(token)   # storage.py: запись yd_token.json
+            if err:
+                messagebox.showerror("Ошибка", f"Не удалось сохранить токен:\n{err}")
                 return
             dlg.destroy()
             self.sync_running = False
@@ -4016,11 +3771,7 @@ class NotesApp:
                                    "Отключить Яндекс Диск? Заметки останутся локально, "
                                    "но редактирование будет заблокировано до повторного подключения."):
             return
-        for path in (TOKEN_FILE, SYNC_FILE):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        remove_credentials()   # storage.py: удалить токен и состояние синхронизации
         self._set_editing(False)
         self._set_banner("Яндекс Диск не подключён — редактирование заблокировано "
                          "(Опции → Синхронизация → Подключить Яндекс Диск…)", "gray")
