@@ -319,15 +319,12 @@ import os
 import sys
 import copy
 import queue
-import socket
 import re
 import threading
 import time
 import traceback
 import webbrowser
-import urllib.request
-import urllib.error
-import urllib.parse
+import urllib.parse  # проценты-кодировка ссылок в редакторе; сеть — в sync.py
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox
 
@@ -361,6 +358,20 @@ from storage import (
     _iter_sections, _notes_index, _base_key, _baseline_snapshot,
 )
 
+# Шаг 3 модульного рефакторинга: сетевое взаимодействие с API Яндекс Диска
+# (urllib, REST, таймауты, повторы) и логика слияния баз (plan_merge,
+# _merge_apply) вынесены в модуль sync.py (уровни L1/L2). sync.py не
+# импортирует tkinter и не вызывает интерфейс: функции возвращают события
+# вида (kind, payload), а UI-класс складывает их в очередь self.q и
+# обновляет баннеры/диалоги в главном потоке. Методы _sync_worker,
+# _do_download, _do_upload, _remote_state_for_put, _pull_worker, _net_ok
+# оставлены тонкими обёртками — имена вызовов в коде приложения прежние.
+from sync import (
+    net_ok, plan_merge, _merge_apply,
+    do_download, do_upload, remote_state_for_put,
+    run_start_sync, run_pull, run_push,
+)
+
 migrate_old_file()
 
 
@@ -373,44 +384,10 @@ def set_windows_taskbar_identity():
         pass
 
 
-# ---------- сетевые помощники (всё с таймаутом) ----------
-
-def api_json(token, method, url, body=None, timeout=REQUEST_TIMEOUT):
-    """Запрос к API Диска. Возвращает (status, объект json). status=None — нет сети."""
-    req = urllib.request.Request(url, method=method)
-    if token:
-        req.add_header("Authorization", "OAuth " + token)
-    if body is not None:
-        req.add_header("Content-Type", "application/json")
-        req.data = json.dumps(body).encode("utf-8")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            text = resp.read().decode("utf-8")
-            return resp.status, (json.loads(text) if text else None)
-    except urllib.error.HTTPError as e:
-        return e.code, None
-    except (urllib.error.URLError, OSError, ValueError):
-        return None, None
-
-
-def http_simple(method, url, data=None, timeout=REQUEST_TIMEOUT):
-    """Скачивание/выгрузка файла по готовой ссылке. Возвращает (status, bytes)."""
-    req = urllib.request.Request(url, method=method, data=data)
-    if data is not None:
-        # urllib по умолчанию ставит "application/x-www-form-urlencoded",
-        # на котором эндпоинт выгрузки Диска отвечает HTTP 500
-        req.add_header("Content-Type", "application/octet-stream")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
-    except urllib.error.HTTPError as e:
-        return e.code, None
-    except (urllib.error.URLError, OSError):
-        return None, None
-
-
-def _q(path):
-    return urllib.parse.quote(path)
+# ---------- сетевые помощники ----------
+# api_json, http_simple, _q и проверка связи net_ok перенесены в sync.py
+# (шаг 3 модульного рефакторинга): этот модуль больше не делает сетевых
+# запросов напрямую — всё через функции sync.py.
 
 
 # ---------- ссылки в заметках ----------
@@ -545,144 +522,12 @@ def _section_mtime(sec):
 # их через импорт.
 
 
-def plan_merge(local, remote, baseline=None):
-    """План слияния двух версий базы по заметкам.
-
-    v52: возврат расширен до пяти списков
-    (download, upload, conflicts, deletes, del_conflicts) —
-    ключи (раздел, заголовок). deletes — заметки для молчаливого удаления
-    здесь: они есть в снимке базовой линии, их нет на ЯДиске, а локально
-    они не менялись (значит, их удалили на другой машине). del_conflicts —
-    конфликты «удаление/правка»: одна сторона удалила заметку, другая её
-    изменила; решает пользователь.
-
-    v50: с базовой линией конфликт «изменено с обеих сторон» — и локальная,
-    и облачная версия отличаются от снимка. Даты больше не решают: правка
-    с двух сторон всегда спрашивает пользователя (вариант 3), а не молча
-    отдаёт победу «новее». Равные даты при разном тексте тоже конфликт —
-    как раньше. Заметки, которых нет в снимке, считаются изменёнными
-    с обеих сторон; если их тексты совпали — разъедутся мирно выгрузкой.
-    Без базовой линии удаление неотличимо от «заметки не было» — действует
-    прежняя логика: новее по времени побеждает; равное время при разном
-    тексте — конфликт.
-    """
-    li, ri = _notes_index(local), _notes_index(remote)
-    download, upload, conflicts = [], [], []
-    deletes, del_conflicts = [], []
-    base = baseline if isinstance(baseline, dict) and baseline else None
-    for key in sorted(set(li) | set(ri)):
-        l, r = li.get(key), ri.get(key)
-        lt = (l or {}).get("modified") or 0.0
-        rt = (r or {}).get("modified") or 0.0
-        if l is None:
-            if base is not None and _base_key(key) in base:
-                # заметка есть в снимке, но нет локально — здесь её удалили
-                braw = base.get(_base_key(key))
-                b = tuple(braw) if isinstance(braw, (list, tuple)) and len(braw) == 2 else None
-                r_changed = True if b is None else (b != ((r.get("text") or ""), rt))
-                if r_changed:
-                    del_conflicts.append(key)  # удалена здесь, изменена там
-                # ЯДиск не менялся — удаление уйдёт ближайшей выгрузкой
-                # целым файлом (без воскрешения); включаем в upload, чтобы
-                # слияние запланировало выгрузку (зелёный был бы ложью)
-                upload.append(key)
-            else:
-                download.append(key)      # есть только на ЯДиске
-            continue
-        if r is None:
-            if base is not None and _base_key(key) in base:
-                # заметка есть в снимке, но нет на ЯДиске — её удалили
-                # на другой машине
-                braw = base.get(_base_key(key))
-                b = tuple(braw) if isinstance(braw, (list, tuple)) and len(braw) == 2 else None
-                l_changed = True if b is None else (b != ((l.get("text") or ""), lt))
-                if l_changed:
-                    del_conflicts.append(key)  # изменена здесь, удалена там
-                else:
-                    deletes.append(key)        # локально не менялась — удалить молча
-            else:
-                upload.append(key)        # есть только локально
-            continue
-        if base is None:
-            if abs(lt - rt) > 1e-9:
-                (upload if lt > rt else download).append(key)
-            elif (l.get("text") or "") != (r.get("text") or ""):
-                conflicts.append(key)     # время равное, тексты разные — решает человек
-            continue
-        braw = base.get(_base_key(key))
-        b = tuple(braw) if isinstance(braw, (list, tuple)) and len(braw) == 2 else None
-        l_state = ((l.get("text") or ""), lt)
-        r_state = ((r.get("text") or ""), rt)
-        if b is None:
-            l_changed = r_changed = True
-        else:
-            l_changed = b != l_state
-            r_changed = b != r_state
-        if l_changed and r_changed:
-            if (l.get("text") or "") == (r.get("text") or ""):
-                upload.append(key)        # тексты совпали — мирно уйдёт выгрузкой
-            else:
-                conflicts.append(key)     # изменено с обеих сторон — решает человек
-        elif l_changed:
-            upload.append(key)
-        elif r_changed:
-            download.append(key)
-        # ни одна сторона не изменилась — в списки не попадает
-    return download, upload, conflicts, deletes, del_conflicts
+# plan_merge перенесён в sync.py (шаг 3 модульного рефакторинга):
+# логика слияния баз не зависит от GUI и сети этого файла — импорт выше.
 
 
-def _merge_apply(data, remote, download_keys, resolutions, delete_keys=()):
-    """Применяет план к локальным данным (на месте).
-    v52: дополнительно удаляет заметки (delete_keys) и убирает разделы,
-    опустевшие после этого удаления, которых нет на ЯДиске (на той машине
-    удалён целый раздел).
-    Возвращает (число изменённых/добавленных, число удалённых)."""
-    adopt = set(download_keys) | {k for k, v in resolutions.items() if v == "remote"}
-    count = 0
-    created = set()
-    for rs in _iter_sections(remote):
-        rname = rs.get("name", "")
-        todo = [n for n in rs.get("notes", [])
-                if isinstance(n, dict) and (rname, n.get("title")) in adopt]
-        if not todo:
-            continue
-        target = next((s for s in _iter_sections(data) if s.get("name", "") == rname), None)
-        if target is None:
-            if rname in created:
-                continue
-            data.append({"name": rname, "notes": [dict(n) for n in todo]})
-            created.add(rname)
-            count += len(todo)
-            continue
-        for n in todo:
-            old = next((x for x in target["notes"] if x.get("title") == n.get("title")), None)
-            if old is None:
-                target["notes"].append(dict(n))
-            else:
-                old["text"] = n.get("text", "")
-                old["modified"] = n.get("modified")
-            count += 1
-    deleted = 0
-    del_set = set(delete_keys)
-    if del_set:
-        emptied = set()
-        for s in _iter_sections(data):
-            sname = s.get("name", "")
-            before = len(s.get("notes", []))
-            s["notes"] = [n for n in s.get("notes", [])
-                          if not (isinstance(n, dict)
-                                  and (sname, n.get("title")) in del_set)]
-            removed_here = before - len(s["notes"])
-            deleted += removed_here
-            if removed_here and not s["notes"]:
-                emptied.add(sname)
-        if emptied:
-            rnames = {s.get("name", "") for s in _iter_sections(remote)}
-            data[:] = [s for s in data
-                       if not (isinstance(s, dict) and not s.get("notes")
-                               and s.get("name", "") in emptied
-                               and s.get("name", "") not in rnames)]
-    return count, deleted
+# _merge_apply перенесён в sync.py (шаг 3 модульного рефакторинга):
+# применение плана слияния к локальным данным — чистая логика без GUI.
 
 
 # Состояние синхронизации (notes_sync.json) и токен Яндекс Диска —
@@ -2843,192 +2688,24 @@ class NotesApp:
         threading.Thread(target=self._sync_worker, args=(token,), daemon=True).start()
 
     def _sync_worker(self, token):
-        try:
-            status, meta = api_json(
-                token, "GET",
-                f"{API_ROOT}/resources?path={_q(REMOTE_PATH)}&fields=modified")
-            if status is None:
-                self.q.put(("locked", "нет связи с сервером"))
-                return
-            if status == 401:
-                self.q.put(("auth", None))
-                return
-            if status == 404:
-                # файла на Диске ещё нет — это первый запуск
-                ok, msg = self._do_upload(token, first_time=True)
-                self.q.put(("ready", "Синхронизировано (первая выгрузка выполнена)")
-                            if ok else ("locked", msg))
-                return
-            if status != 200 or not meta:
-                self.q.put(("locked", f"HTTP {status} при чтении метаданных"))
-                return
-
-            info = load_sync_info()
-            remote_modified = meta.get("modified", "")
-            has_baseline = bool(info.get("remote_modified"))
-            remote_changed = remote_modified != info.get("remote_modified", "")
-            try:
-                local_mtime = os.path.getmtime(DATA_FILE)
-            except OSError:
-                local_mtime = None
-            local_changed = (info.get("local_synced_mtime") is not None
-                             and local_mtime is not None
-                             and abs(local_mtime - info["local_synced_mtime"]) > 1e-6)
-
-            if not has_baseline:
-                choice = getattr(self, "baseline_choice", None)
-                if choice == "download":
-                    self.q.put(("download", remote_modified))
-                elif choice == "upload":
-                    ok, msg = self._do_upload(token)
-                    if ok:  # базовая линия считается только после успешной выгрузки
-                        save_sync_info({"remote_modified": remote_modified,
-                                        "local_synced_mtime": os.path.getmtime(DATA_FILE)}, self.data)
-                    self.q.put(("ready", msg) if ok else ("locked", msg))
-                else:
-                    # 2.3: молчаливое скачивание запрещено — решает пользователь
-                    self.q.put(("no_baseline", remote_modified))
-                    return
-            elif remote_changed and local_changed:
-                # v46: конфликт «изменено и там, и там» решается тем же
-                # слиянием, что и «Обновить с ЯДиска» (событие конфликт
-                # теперь запускает слияние, а не грубый выбор)
-                self.q.put(("conflict", remote_modified))
-            elif remote_changed:
-                self.q.put(("download", remote_modified))
-            elif local_changed:
-                ok, msg = self._do_upload(token)
-                self.q.put(("ready", msg) if ok else ("locked", msg))
-            else:
-                self.q.put(("ready", "Синхронизировано"))
-        except Exception as e:  # непредвиденная ошибка не должна вешать поток
-            self.q.put(("locked", str(e)))
+        """Фоновый поток: вся стартовая сверка — в sync.run_start_sync.
+        Результат (одно событие) уходит в очередь для UI-потока."""
+        self.q.put(run_start_sync(token, self.data,
+                                  getattr(self, "baseline_choice", None)))
 
     def _do_download(self, token, remote_modified):
-        try:
-            status, dmeta = api_json(
-                token, "GET", f"{API_ROOT}/resources/download?path={_q(REMOTE_PATH)}")
-            if status is None:
-                return ("locked", "нет связи при скачивании")
-            if status != 200 or not dmeta or not dmeta.get("href"):
-                return ("locked", f"HTTP {status} при получении ссылки")
-            st, data = http_simple("GET", dmeta["href"])
-            if st is None:
-                return ("locked", "нет связи при скачивании файла")
-            if st != 200:
-                return ("locked", f"HTTP {st} при скачивании файла")
-            try:
-                remote_parsed = json.loads(data.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                return ("locked", "скачан повреждённый файл")
-            daily_snapshot()           # v46: снимок локального состояния до перезаписи
-            rotate_data_backups()      # текущая локальная версия уходит в резерв
-            tmp = DATA_FILE + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, DATA_FILE)
-            save_sync_info({"remote_modified": remote_modified,
-                            "local_synced_mtime": os.path.getmtime(DATA_FILE)},
-                           remote_parsed)
-            return ("downloaded", remote_modified)
-        except Exception as e:
-            return ("locked", str(e))
+        """Тонкая обёртка: скачивание и запись файла — в sync.do_download."""
+        return do_download(token, remote_modified)
 
     def _remote_state_for_put(self, token, to=REQUEST_TIMEOUT):
-        # Правка 04.12.2026 («второй GET при выгрузке»): перед PUT сверить
-        # метаданные файла на ЯДиске с записанным remote_modified. Возврат:
-        #   "same" — ЯДиск не менялся (или файла ещё нет): выгружаем как раньше;
-        #   "changed" — на ЯДиске чужие правки: выгрузку заменяет слияние
-        #     (авто-выгрузка и Ctrl+S) или отмена (закрытие, выключение ПК);
-        #   "auth" — токен недействителен;
-        #   "error" — нет связи/сбой сервера: выгружаем как раньше (не хуже
-        #     прежнего поведения, правки остаются локально в любом случае).
-        # Между проверкой и PUT остаётся миллисекундная гонка — осознанное
-        # ограничение: для одного пользователя на двух машинах приемлемо,
-        # полное устранение (ETag) требует другой конструкции.
-        try:
-            status, meta = api_json(
-                token, "GET",
-                f"{API_ROOT}/resources?path={_q(REMOTE_PATH)}&fields=modified",
-                timeout=to)
-        except Exception:
-            return "error"
-        if status is None:
-            return "error"
-        if status == 401:
-            return "auth"
-        if status == 404:
-            return "same"  # файла на ЯДиске ещё нет — выгрузка создаст его
-        if status != 200 or not meta:
-            return "error"
-        remote_modified = meta.get("modified", "")
-        info = load_sync_info()
-        if not info.get("remote_modified"):
-            # базовой линии нет (notes_sync.json удалён/старый): затирать
-            # чужое состояние нельзя — уходим в слияние, там решит
-            # plan_merge (без линии — по датам правок)
-            return "changed" if remote_modified else "same"
-        return "changed" if remote_modified != info["remote_modified"] else "same"
+        """«Второй GET» перед PUT — вся логика сверки в sync.remote_state_for_put.
+        Возврат: "same"/"changed"/"auth"/"error" (подробности — там же)."""
+        return remote_state_for_put(token, timeout=to)
 
     def _do_upload(self, token, first_time=False, quick=False, timeout=None):
-        try:
-            to = REQUEST_TIMEOUT if timeout is None else timeout  # №5: таймаут передаётся, а не правится глобально
-            if not os.path.exists(DATA_FILE):
-                with open(DATA_FILE, "w", encoding="utf-8") as f:
-                    json.dump([], f, ensure_ascii=False, indent=2)
-            if first_time:
-                st, _ = api_json(token, "PUT", f"{API_ROOT}/resources?path={_q(REMOTE_DIR)}", timeout=to)
-                if st is None:
-                    return False, "нет связи (создание папки)"
-                # 201 — папка создана, 409 — уже существует: оба случая нормальные
-                if st not in (201, 409):
-                    return False, f"HTTP {st} при создании папки"
-            status, umeta = None, None
-            for attempt in range(3):
-                status, umeta = api_json(
-                    token, "GET",
-                    f"{API_ROOT}/resources/upload?path={_q(REMOTE_PATH)}&overwrite=true", timeout=to)
-                if status is None or status >= 500:
-                    if attempt < 2 and not quick:
-                        time.sleep(2)          # сбой сервера/связи — повтор через 2 с
-                        continue
-                    if status is None:
-                        return False, "нет связи (запрос ссылки выгрузки)"
-                    return False, f"Ошибка сервера Яндекса (HTTP {status}) — повтор не помог"
-                break
-            if status == 404:
-                ok, msg = self._do_upload(token, first_time=True, quick=quick, timeout=timeout)  # папку снесли — создадим
-                return ok, msg
-            if status != 200 or not umeta or not umeta.get("href"):
-                return False, f"HTTP {status} при получении ссылки выгрузки"
-            with open(DATA_FILE, "rb") as f:
-                payload = f.read()
-            st = None
-            for attempt in range(3):
-                st, _ = http_simple("PUT", umeta["href"], data=payload, timeout=to)
-                if st is None or st >= 500:
-                    if attempt < 2 and not quick:
-                        time.sleep(2)          # сбой сервера/связи — повтор через 2 с
-                        continue
-                    if st is None:
-                        return False, "нет связи (выгрузка файла)"
-                    return False, f"Ошибка сервера Яндекса (HTTP {st}) — повтор не помог"
-                break
-            if st not in (201, 202):
-                return False, f"HTTP {st} при выгрузке файла"
-            # зафиксировать состояние как синхронизированное
-            mstatus, meta = api_json(
-                token, "GET", f"{API_ROOT}/resources?path={_q(REMOTE_PATH)}&fields=modified", timeout=to)
-            save_sync_info({
-                "remote_modified": (meta.get("modified", "")
-                                    if mstatus == 200 and meta
-                                    else load_sync_info().get("remote_modified", "")),  # 2.2: сбой мета-запроса не стирает базу
-
-                "local_synced_mtime": os.path.getmtime(DATA_FILE)},
-                self.data)
-            return True, "Синхронизировано"
-        except Exception as e:
-            return False, str(e)
+        """Тонкая обёртка: выгрузка notes_data.json на ЯДиск — в sync.do_upload."""
+        return do_upload(token, self.data, first_time=first_time,
+                         quick=quick, timeout=timeout)
 
     # Тайминги (IDLE_PUSH_MS, REDRAW_MS, SEARCH_RECOUNT_MS, RETRY_PUSH_MS,
     # RETRY_STARTUP_MS) теперь заданы в config.py и доступны как имена
@@ -3050,12 +2727,8 @@ class NotesApp:
         self._retry_job = self.root.after(RETRY_PUSH_MS, self._retry_push)
 
     def _net_ok(self):
-        """Дешёвая проверка связи: не тратить запросы API, пока сеть недоступна."""
-        try:
-            socket.create_connection(("cloud-api.yandex.net", 443), timeout=3).close()
-            return True
-        except OSError:
-            return False
+        """Дешёвая проверка связи — sync.net_ok (socket до cloud-api.yandex.net)."""
+        return net_ok()
 
     def _retry_push(self):
         """Авто-повтор выгрузки после сбоя. Пока связи нет — тихо переносится,
@@ -3184,16 +2857,11 @@ class NotesApp:
             # на ЯДиске не затираются: вместо выгрузки поднимается
             # слияние с диалогом конфликта (тот же путь, что у
             # «Синхронизировать сейчас»); сбой связи не мешает выгрузке.
-            state = self._remote_state_for_put(token)
-            if state == "auth":
-                self.q.put(("auth", None))
-                return
-            if state == "changed":
-                self.q.put(("conflict", None))
-                return
-            self.q.put(("upload_starting", None))  # v53fix2 (B): честный баннер
-            ok, msg = self._do_upload(token)
-            self.q.put(("ready", msg) if ok else ("pushfail", msg))
+            # Вся логика — в sync.run_push; честный баннер «Выгружаю…»
+            # (v53fix2 B) ставится через callback перед началом PUT.
+            self.q.put(run_push(token, self.data,
+                                on_upload_starting=lambda: self.q.put(
+                                    ("upload_starting", None))))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -3239,50 +2907,9 @@ class NotesApp:
         threading.Thread(target=self._pull_worker, args=(token,), daemon=True).start()
 
     def _pull_worker(self, token):
-        """Фоновый поток: скачивание с ЯДиска и план слияния."""
-        try:
-            status, meta = api_json(
-                token, "GET",
-                f"{API_ROOT}/resources?path={_q(REMOTE_PATH)}&fields=modified")
-            if status is None:
-                self.q.put(("locked", "нет связи с сервером"))
-                return
-            if status == 401:
-                self.q.put(("auth", None))
-                return
-            if status != 200 or not meta:
-                self.q.put(("locked", f"HTTP {status} при чтении метаданных"))
-                return
-            remote_modified = meta.get("modified", "")
-            status, dmeta = api_json(
-                token, "GET", f"{API_ROOT}/resources/download?path={_q(REMOTE_PATH)}")
-            if status is None or status != 200 or not dmeta or not dmeta.get("href"):
-                self.q.put(("locked", f"HTTP {status} при получении ссылки"))
-                return
-            st, data = http_simple("GET", dmeta["href"])
-            if st is None:
-                self.q.put(("locked", "нет связи при скачивании файла"))
-                return
-            if st != 200:
-                self.q.put(("locked", f"HTTP {st} при скачивании файла"))
-                return
-            try:
-                remote = json.loads(data.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                self.q.put(("locked", "скачан повреждённый файл"))
-                return
-            base = load_sync_info().get("notes_baseline")
-            download, upload, conflicts, deletes, del_conflicts = plan_merge(
-                self.data, remote, base if isinstance(base, dict) else None)
-            self.q.put(("merge", {"remote": remote,
-                                  "remote_modified": remote_modified,
-                                  "download": download,
-                                  "conflicts": conflicts,
-                                  "deletes": deletes,
-                                  "del_conflicts": del_conflicts,
-                                  "upload": len(upload)}))
-        except Exception as e:
-            self.q.put(("locked", str(e)))
+        """Фоновый поток: скачивание с ЯДиска и план слияния —
+        в sync.run_pull (одно итоговое событие в очередь)."""
+        self.q.put(run_pull(token, self.data))
 
     def _ask_summary(self, n_all, n_conf, n_del=0):
         """Сводка по обновлению: что затронуто и как быть с конфликтами."""
