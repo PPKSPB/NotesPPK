@@ -15,7 +15,7 @@
 ## Как запустить
 1. Клонируйте репозиторий: `git clone https://github.com/PPKSPB/NotesPPK.git`
 2. Перейдите в папку: `cd NotesPPK`
-3. Запустите: `python note_app_v52.py`
+3. Запустите: `python note_app_v54.py`
 
 ## Документация
 - Статус и план развития: [PROJECT.md](PROJECT.md)
