@@ -338,7 +338,7 @@ from config import (
     SEARCH_PLACEHOLDER, SEARCH_PH_COLOR,
     WINDOW_GEOMETRY, WIN_COL_W_DEFAULT, WIN_COL_W_MIN, WIN_COL_W_MAX,
     MIN_WINDOW_EXTRA_WIDTH, MIN_WINDOW_HEIGHT, LIST_HEIGHT,
-    FONT_BANNER, FONT_HEADER, FONT_EDITOR, FONT_MONO_DIALOG, FONT_DIALOG_LABEL,
+    FONT_BANNER, FONT_HEADER, FONT_EDITOR,
     UNDO_LIMIT,
     IDLE_PUSH_MS, REDRAW_MS, SEARCH_RECOUNT_MS, RETRY_PUSH_MS, RETRY_STARTUP_MS,
     THEMES,
@@ -353,7 +353,7 @@ from storage import (
     migrate_old_file, load_settings, save_settings, update_settings,
     rotate_data_backups, daily_snapshot, write_data_file,
     load_data_raw, validate_data, fill_missing_modified,
-    load_sync_info, save_sync_info, read_token, save_token,
+    load_sync_info, save_sync_info, read_token,
     remove_credentials,
     _iter_sections, _notes_index, _base_key, _baseline_snapshot,
 )
@@ -370,6 +370,18 @@ from sync import (
     net_ok, plan_merge, _merge_apply,
     do_download, do_upload, remote_state_for_put,
     run_start_sync, run_pull, run_push,
+)
+
+# Шаг 4 модульного рефакторинга: все собственные модальные диалоги
+# (ввод имени, подтверждение удаления, сводка и конфликты слияния,
+# подключение Яндекс Диска) вынесены в модуль dialogs.py (уровень UI).
+# Диалоги получают родителя (self.root), палитру темы (self._pal) и
+# данные, результат возвращают значением после wait_window;
+# connect_dialog принимает callback on_connected для действий после
+# успешного сохранения токена.
+from dialogs import (
+    ask_name, ask_delete, ask_summary, ask_conflict, ask_delete_conflict,
+    connect_dialog,
 )
 
 migrate_old_file()
@@ -1168,11 +1180,6 @@ class NotesApp:
                 except (tk.TclError, KeyError):
                     pass
 
-    def _retheme_dialog(self, win):
-        """Перекрасить диалог текущей темой: свои окна создаются с умолчаниями,
-        вызов перед wait_window приводит их к активной палитре."""
-        self._walk_retheme(win, self._pal)
-
     def _set_banner(self, text, kind):
         pal = getattr(self, "_pal", None) or THEMES["standard"]
         bg = pal.get("banner_" + kind, pal["banner_gray"])
@@ -1480,160 +1487,6 @@ class NotesApp:
             return "ins" if len(new) > len(prev) else "del"
         return "other"
 
-    def _entry_ctrl_key(self, event):
-        """Ctrl+клавиша в поле ввода — по коду клавиши, в любой раскладке
-        (v48): A — выделить всё, C — копировать, X — вырезать, V — вставить.
-        Нераспознанные сочетания не трогаем. Для полей диалогов, где у
-        ttk.Entry нет своего обработчика правок, этого достаточно."""
-        w = event.widget
-        try:
-            key = chr(event.keycode).lower()
-        except (ValueError, OverflowError):
-            return None
-        if key == "a":      # выделить всё
-            w.select_range(0, "end")
-            w.icursor("end")
-            return "break"
-        if key == "c":      # копировать выделенное
-            try:
-                w.clipboard_clear()
-                w.clipboard_append(w.selection_get())
-            except tk.TclError:
-                pass
-            return "break"
-        if key == "x":      # вырезать выделенное
-            try:
-                sel = w.selection_get()
-            except tk.TclError:
-                return "break"
-            w.clipboard_clear()
-            w.clipboard_append(sel)
-            w.delete("sel.first", "sel.last")
-            return "break"
-        if key == "v":      # вставить (заменив выделенное)
-            try:
-                clip = w.clipboard_get()
-            except tk.TclError:
-                return "break"
-            try:
-                w.delete("sel.first", "sel.last")
-            except tk.TclError:
-                pass
-            w.insert(w.index("insert"), clip)
-            return "break"
-        return None
-
-    def _center_dialog(self, win, width=None, height=None):
-        """Ставит диалоговое окно по центру главного окна (v49)."""
-        win.update_idletasks()
-        w = width or win.winfo_reqwidth()
-        h = height or win.winfo_reqheight()
-        x = self.root.winfo_x() + max(0, (self.root.winfo_width() - w) // 2)
-        y = self.root.winfo_y() + max(0, (self.root.winfo_height() - h) // 2)
-        win.geometry(f"+{x}+{y}")
-
-    def _ask_name(self, title, label, initial=""):
-        """Своё окно ввода имени (v48) вместо simpledialog.askstring: у
-        стандартного поля нет встроенной отмены, а привязки по коду клавиши
-        к нему не применялись — в диалогах не работали Ctrl+Z и вставка в
-        русской раскладке. Теперь: Ctrl+C/X/V/A — по коду клавиши (любая
-        раскладка), Ctrl+Z — отмена (вставка откатывается целиком, набор —
-        посимвольно), Ctrl+Y / Ctrl+Shift+Z — повтор, Enter — ОК, Esc и
-        крестик — отмена."""
-        win = tk.Toplevel(self.root)
-        win.title(title)
-        win.transient(self.root)
-        win.resizable(False, False)
-        win.grab_set()
-        frm = ttk.Frame(win, padding=10)
-        frm.pack(fill="both", expand=True)
-        ttk.Label(frm, text=label).pack(anchor="w")
-        entry = ttk.Entry(frm, width=40)
-        entry.pack(fill="x", pady=(4, 10))
-        entry.insert(0, initial)
-        entry.icursor("end")
-        result = {"value": None}
-        undo_stack, redo_stack = [], []
-
-        def snapshot():
-            return (entry.get(), entry.index("insert"))
-
-        def record(_e=None):
-            snap = snapshot()
-            if undo_stack and undo_stack[-1][0] == snap[0]:
-                return  # текст не менялся (стрелки, модификаторы)
-            undo_stack.append(snap)
-            if len(undo_stack) > UNDO_LIMIT:
-                undo_stack.pop(0)
-            redo_stack.clear()
-
-        def restore(txt, cur):
-            entry.delete(0, "end")
-            entry.insert(0, txt)
-            entry.icursor(min(cur, len(txt)))
-
-        def do_undo(_e=None):
-            if not undo_stack:
-                return "break"
-            redo_stack.append(snapshot())
-            txt, cur = undo_stack.pop()
-            restore(txt, cur)
-            return "break"
-
-        def do_redo(_e=None):
-            if not redo_stack:
-                return "break"
-            undo_stack.append(snapshot())
-            txt, cur = redo_stack.pop()
-            restore(txt, cur)
-            return "break"
-
-        def ctrl_key(event):
-            try:
-                key = chr(event.keycode).lower()
-            except (ValueError, OverflowError):
-                return None
-            if key in ("a", "c", "x", "v"):
-                if key in ("x", "v"):
-                    # v49: вырезка/вставка попадают в историю диалога —
-                    # Ctrl+Z после вставки откатывает ровно вставку
-                    undo_stack.append(snapshot())
-                    if len(undo_stack) > UNDO_LIMIT:
-                        undo_stack.pop(0)
-                    redo_stack.clear()
-                return self._entry_ctrl_key(event)
-            shift = bool(event.state & 0x0001)  # зажат Shift
-            if key == "z":
-                return do_redo() if shift else do_undo()
-            if key == "y":
-                return do_redo()
-            return None
-
-        def ok(_e=None):
-            result["value"] = entry.get()
-            win.grab_release()
-            win.destroy()
-
-        def cancel(_e=None):
-            win.grab_release()
-            win.destroy()
-
-        entry.bind("<Key>", record)
-        entry.bind("<Control-KeyPress>", ctrl_key)
-        entry.bind("<Return>", ok)
-        entry.bind("<Escape>", cancel)
-        row = ttk.Frame(frm)
-        row.pack(fill="x")
-        ttk.Button(row, text="ОК", command=ok).pack(side="right")
-        ttk.Button(row, text="Отмена", command=cancel).pack(side="right", padx=(0, 6))
-        win.protocol("WM_DELETE_WINDOW", cancel)
-        entry.focus_set()
-        self._retheme_dialog(win)  # v51: диалог красится текущей темой
-        self._center_dialog(win)  # v49: по центру главного окна
-        win.wait_window(win)
-        self.root.focus_set()  # фокус назад в главное окно после диалога
-        return result["value"]
-
     def _on_editor_modified(self, _event=None):
         """Правка в редакторе: предыдущее состояние уходит в стек отмены.
         Посимвольный набор подряд склеивается в одну группу — Ctrl+Z
@@ -1781,7 +1634,7 @@ class NotesApp:
 
     def add_section(self):
         self.save_note()  # зафиксировать правки открытой заметки до переключения
-        name = self._ask_name("Новый раздел", "Название раздела:")
+        name = ask_name(self.root, self._pal, "Новый раздел", "Название раздела:")
         if not name:
             return
         if not name.strip():
@@ -1816,8 +1669,8 @@ class NotesApp:
     def rename_section(self):
         if not self.current_section:
             return
-        new = self._ask_name("Переименовать", "Новое название:",
-                             initial=self.current_section)
+        new = ask_name(self.root, self._pal, "Переименовать", "Новое название:",
+                       initial=self.current_section)
         if not new or new == self.current_section:
             return
         if not new.strip():
@@ -1851,48 +1704,11 @@ class NotesApp:
         self.save_and_push()
         self.editor.focus_force()
 
-    def _ask_delete(self, question):
-        """Подтверждение удаления (правка v51): собственное окно вместо
-        системного messagebox — системное окно не перекрашивается темами
-        и не поддаётся унификации Esc. Esc и «Отмена» закрывают без
-        удаления, Enter — «Удалить» (как в системном окне). True —
-        удаление подтверждено."""
-        win = tk.Toplevel(self.root)
-        win.title("Удаление")
-        win.resizable(False, False)
-        win.transient(self.root)
-        choice = {"v": False}
-        frm = tk.Frame(win, padx=16, pady=14)
-        frm.pack()
-        tk.Label(frm, text=question, justify="left", wraplength=380).pack()
-        box = tk.Frame(frm)
-        box.pack(pady=(12, 0))
-
-        def yes():
-            choice["v"] = True
-            win.destroy()
-
-        def no():
-            win.destroy()
-
-        tk.Button(box, text="Удалить", width=12, command=yes).pack(side="left", padx=(0, 8))
-        tk.Button(box, text="Отмена", width=12, command=no).pack(side="left")
-        win.bind("<Escape>", lambda e: no())  # Esc — «Отмена», как в остальных диалогах
-        win.bind("<Return>", lambda e: yes())
-        win.protocol("WM_DELETE_WINDOW", no)
-        self._retheme_dialog(win)
-        win.update_idletasks()
-        self._center_dialog(win)
-        win.grab_set()
-        win.focus_set()
-        self.root.wait_window(win)
-        return choice["v"]
-
     def delete_section(self):
         if not self.current_section:
             return
-        if not self._ask_delete(f"Удалить раздел «{self.current_section}» "
-                                "со всеми заметками?"):
+        if not ask_delete(self.root, self._pal, f"Удалить раздел «{self.current_section}» "
+                           "со всеми заметками?"):
             return
         old_data = self.data
         self.data = [s for s in self.data if s["name"] != self.current_section]
@@ -2514,7 +2330,7 @@ class NotesApp:
             messagebox.showinfo("Сначала раздел", "Выберите или создайте раздел.")
             return
         self.save_note()  # фиксируем правки текущей заметки до любых действий
-        title = self._ask_name("Новая заметка", "Заголовок заметки:")
+        title = ask_name(self.root, self._pal, "Новая заметка", "Заголовок заметки:")
         if not title:
             return
         if not title.strip():
@@ -2553,8 +2369,8 @@ class NotesApp:
         if not self.current_section or not self.current_note:
             return
         self.save_note()
-        new = self._ask_name("Переименовать", "Новый заголовок:",
-                             initial=self.current_note)
+        new = ask_name(self.root, self._pal, "Переименовать", "Новый заголовок:",
+                       initial=self.current_note)
         if not new or new == self.current_note:
             return
         if not new.strip():
@@ -2593,7 +2409,7 @@ class NotesApp:
     def delete_note(self):
         if not self.current_section or not self.current_note:
             return
-        if not self._ask_delete(f"Удалить заметку «{self.current_note}»?"):
+        if not ask_delete(self.root, self._pal, f"Удалить заметку «{self.current_note}»?"):
             return
         sec = self.get_section(self.current_section)
         removed = [n for n in sec["notes"] if n["title"] == self.current_note]
@@ -2911,141 +2727,6 @@ class NotesApp:
         в sync.run_pull (одно итоговое событие в очередь)."""
         self.q.put(run_pull(token, self.data))
 
-    def _ask_summary(self, n_all, n_conf, n_del=0):
-        """Сводка по обновлению: что затронуто и как быть с конфликтами."""
-        win = tk.Toplevel(self.root)
-        win.title("Обновление с Яндекс Диска")
-        win.transient(self.root)
-        win.grab_set()
-        win.resizable(False, False)
-        frm = tk.Frame(win, padx=14, pady=12)
-        frm.pack(fill="both", expand=True)
-        head = f"Обновление затронет {n_all} заметок, из них конфликтуют: {n_conf}."
-        if n_del:
-            head += (f"\nПланируется удалений: {n_del} — в том числе конфликты "
-                     "«удаление/правка».")
-        head += "\nНеконфликтные заметки обновятся сразу."
-        tk.Label(frm, justify="left", wraplength=430,
-                 text=head).pack(anchor="w")
-        box = tk.Frame(frm)
-        box.pack(fill="x", pady=(10, 0))
-        choice = {"v": None}
-        def pick(v):
-            choice["v"] = v
-            win.destroy()
-        tk.Button(box, text="Посмотреть конфликты по одному", width=28,
-                  command=lambda: pick("each")).pack(side="left", padx=(0, 6))
-        tk.Button(box, text="Везде оставить локальные", width=24,
-                  command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-        tk.Button(box, text="Отложить всё", width=14,
-                  command=lambda: pick("defer")).pack(side="left")
-        # v51: Esc и крестик — «Отложить всё», как и в диалоге конфликта;
-        # раньше крестик молча оставлял локальные версии
-        win.protocol("WM_DELETE_WINDOW", lambda: pick("defer"))
-        win.bind("<Escape>", lambda e: pick("defer"))
-        self._retheme_dialog(win)
-        win.update_idletasks()
-        self._center_dialog(win)
-        self.root.wait_window(win)
-        return choice["v"]
-
-    def _ask_conflict(self, key, local_note, remote_note):
-        """Диалог по одной заметке — утверждённая формулировка (вариант 3)."""
-        sect, title = key
-        win = tk.Toplevel(self.root)
-        win.title("Конфликт версий")
-        win.transient(self.root)
-        win.grab_set()
-        win.resizable(False, False)
-        frm = tk.Frame(win, padx=14, pady=12)
-        frm.pack(fill="both", expand=True)
-        tk.Label(frm, justify="left", wraplength=430,
-                 text=f"Заметка «{title}» изменена и на Яндекс Диске, и локально.").pack(anchor="w")
-        def fmt(ts):
-            try:
-                return time.strftime("%d.%m.%Y %H:%M", time.localtime(ts))
-            except (OverflowError, OSError, TypeError, ValueError):
-                return "?"
-        tk.Label(frm, justify="left", anchor="w", font=FONT_MONO_DIALOG,
-                 text=(f"   на Яндекс Диске:  изменена {fmt(remote_note.get('modified'))}\n"
-                       f"   локально:   изменена {fmt(local_note.get('modified'))} "
-                       "(ваши правки)")).pack(anchor="w", pady=(8, 2))
-        tk.Label(frm, justify="left",
-                 text="Какую версию оставить?").pack(anchor="w", pady=(6, 8))
-        box = tk.Frame(frm)
-        box.pack(fill="x")
-        choice = {"v": None}
-        def pick(v):
-            choice["v"] = v
-            win.destroy()
-        tk.Button(box, text="Взять версию с Яндекс Диска", width=28,
-                  command=lambda: pick("remote")).pack(side="left", padx=(0, 6))
-        tk.Button(box, text="Оставить вашу версию", width=20,
-                  command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-        tk.Button(box, text="Отложить", width=12,
-                  command=lambda: pick("defer")).pack(side="left")
-        tk.Label(frm, justify="left", wraplength=430, fg=self._pal["hint_fg"],
-                 text=("Взять с Яндекс Диска — локальный текст заменится; ваша правка не пропадёт: "
-                       "сохранится в резервных копиях.\n"
-                       "Оставить вашу — локальный текст останется и будет выгружен на Яндекс Диск.\n"
-                       "Отложить — сейчас ничего не менять; вопрос повторится при следующей "
-                       "проверке синхронизации.")).pack(anchor="w", pady=(10, 0))
-        win.bind("<Escape>", lambda e: pick("defer"))  # v51: Esc — как «Отложить»
-        self._retheme_dialog(win)
-        win.update_idletasks()
-        self._center_dialog(win)
-        self.root.wait_window(win)
-        return choice["v"]
-
-    def _ask_delete_conflict(self, key, kind, remote_note):
-        """Диалог конфликта «удаление/правка» (v52). kind:
-        deleted_there — заметка удалена на Яндекс Диске, здесь изменена;
-        deleted_here — заметка удалена здесь, на Яндекс Диске изменена.
-        Возвращает restore / delete / defer (Esc и крестик — defer)."""
-        sect, title = key
-        win = tk.Toplevel(self.root)
-        win.title("Конфликт: заметка и удаление")
-        win.transient(self.root)
-        win.grab_set()
-        win.resizable(False, False)
-        frm = tk.Frame(win, padx=14, pady=12)
-        frm.pack(fill="both", expand=True)
-        if kind == "deleted_here":
-            head = (f"Заметка «{title}» удалена здесь, но на Яндекс Диске она изменена.")
-            btn_keep, val_keep = "Вернуть заметку", "restore"
-            hint = ("Вернуть — заметка останется со своей версией с Яндекс Диска.\n"
-                    "Удалить — заметка будет удалена и здесь; правка с ЯДиска не сохранится.\n"
-                    "Отложить — сейчас ничего не менять; вопрос повторится при следующей "
-                    "проверке синхронизации.")
-        else:
-            head = (f"Заметка «{title}» удалена на Яндекс Диске, но здесь она изменена.")
-            btn_keep, val_keep = "Оставить здесь", "keep"
-            hint = ("Оставить — ваша версия останется и будет выгружена на Яндекс Диск.\n"
-                    "Удалить — заметка исчезнет и с этого компьютера (как на ЯДиске).\n"
-                    "Отложить — сейчас ничего не менять; вопрос повторится при следующей "
-                    "проверке синхронизации.")
-        tk.Label(frm, justify="left", wraplength=430, text=head).pack(anchor="w")
-        tk.Label(frm, justify="left", wraplength=430, fg=self._pal["hint_fg"],
-                 text=hint).pack(anchor="w", pady=(8, 0))
-        box = tk.Frame(frm)
-        box.pack(fill="x", pady=(10, 0))
-        choice = {"v": None}
-        def pick(v):
-            choice["v"] = v
-            win.destroy()
-        tk.Button(box, text=btn_keep, width=20,
-                  command=lambda: pick(val_keep)).pack(side="left", padx=(0, 6))
-        tk.Button(box, text="Удалить", width=12,
-                  command=lambda: pick("delete")).pack(side="left", padx=(0, 6))
-        tk.Button(box, text="Отложить", width=12,
-                  command=lambda: pick("defer")).pack(side="left")
-        win.bind("<Escape>", lambda e: pick("defer"))  # v51-стиль: Esc — как «Отложить»
-        self._retheme_dialog(win)
-        win.update_idletasks()
-        self._center_dialog(win)
-        self.root.wait_window(win)
-        return choice["v"]
-
     def _handle_merge(self, payload):
         """Разбор плана слияния и диалоги (UI-поток). v52: распространение
         удаления — заметки, удалённые на другой машине, удаляются и здесь
@@ -3104,8 +2785,8 @@ class NotesApp:
         decisions = {}
         del_decisions = {}
         if conflicts or del_conflicts:
-            verdict = self._ask_summary(n_all, len(conflicts),
-                                        len(deletes) + len(del_conflicts))
+            verdict = ask_summary(self.root, self._pal, n_all, len(conflicts),
+                                  len(deletes) + len(del_conflicts))
             if verdict == "defer":
                 self._merge_deferred = True
                 self._set_banner("Конфликт отложен — синхронизация приостановлена "
@@ -3114,8 +2795,9 @@ class NotesApp:
                 return
             if verdict == "each":
                 for key in conflicts:
-                    choice = self._ask_conflict(key, _notes_index(self.data).get(key) or {},
-                                                ri.get(key) or {})
+                    choice = ask_conflict(self.root, self._pal, key,
+                                          _notes_index(self.data).get(key) or {},
+                                          ri.get(key) or {})
                     if choice == "defer":
                         # «сейчас ничего не менять»: ранее выбранные решения не применяются
                         self._merge_deferred = True
@@ -3133,7 +2815,8 @@ class NotesApp:
                 for key in del_conflicts:
                     local_idx = _notes_index(self.data)
                     kind = "deleted_there" if key in local_idx else "deleted_here"
-                    choice = self._ask_delete_conflict(key, kind, ri.get(key) or {})
+                    choice = ask_delete_conflict(self.root, self._pal, key, kind,
+                                                 ri.get(key) or {})
                     if choice in (None, "defer"):
                         self._merge_deferred = True
                         self._set_banner("Конфликт отложен — синхронизация приостановлена "
@@ -3300,7 +2983,7 @@ class NotesApp:
             if messagebox.askyesno("Яндекс Диск",
                                    "Токен не принят сервером (истёк или отозван).\n"
                                    "Ввести новый токен сейчас?"):
-                self.connect_dialog()
+                connect_dialog(self.root, self._pal, self._disk_connected)
         elif kind == "downloaded":
             default_ts = (os.path.getmtime(DATA_FILE) if os.path.exists(DATA_FILE)
                           else time.time())
@@ -3361,37 +3044,17 @@ class NotesApp:
 
     # ---------- подключение/отключение Диска ----------
 
-    def connect_dialog(self):
-        dlg = tk.Toplevel(self.root)
-        dlg.title("Подключение Яндекс Диска")
-        dlg.transient(self.root)
-        dlg.grab_set()
-        dlg.geometry("560x180")
-        self._center_dialog(dlg, 560, 180)
-        ttk.Label(dlg, text="Вставьте OAuth-токен Яндекс Диска (строка вида y0_…):",
-                  font=FONT_DIALOG_LABEL).pack(anchor="w", padx=12, pady=(14, 6))
-        entry = ttk.Entry(dlg, width=70)
-        entry.pack(padx=12, pady=4)
-        entry.bind("<Control-KeyPress>", self._entry_ctrl_key)  # вставка в любой раскладке (v48)
-        entry.focus_set()
+    def connect_dialog(self) -> None:
+        """Обёртка для меню «Опции → Синхронизация»: открывает диалог
+        ввода OAuth-токена из dialogs.py (шаг 4). Палитра берётся из
+        активной темы так же, как в других вызовах диалогов."""
+        connect_dialog(self.root, self._pal, self._disk_connected)
 
-        def ok():
-            token = entry.get().strip()
-            if not token:
-                messagebox.showinfo("Пустой токен", "Вставьте токен, полученный на oauth.yandex.ru.")
-                return
-            err = save_token(token)   # storage.py: запись yd_token.json
-            if err:
-                messagebox.showerror("Ошибка", f"Не удалось сохранить токен:\n{err}")
-                return
-            dlg.destroy()
-            self.sync_running = False
-            self.start_sync()
-
-        ttk.Button(dlg, text="Подключить", command=ok).pack(pady=10)
-        dlg.bind("<Return>", lambda e: ok())
-        dlg.bind("<Escape>", lambda e: dlg.destroy())  # v51: Esc — закрыть без подключения
-        self._retheme_dialog(dlg)
+    def _disk_connected(self):
+        """Callback для dialogs.py (шаг 4): токен сохранён успешно —
+        запуск синхронизации, как в прежнем диалоге connect_dialog."""
+        self.sync_running = False
+        self.start_sync()
 
     def disconnect_disk(self):
         if not messagebox.askyesno("Отключение Яндекс Диска",
