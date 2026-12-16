@@ -635,6 +635,9 @@ class NotesApp:
         self._dirty_keys = set()      # v52: ключи заметок с невыгруженным текстом
         self._struct_dirty = False    # v52: структурные правки, не ушедшие на ЯДиск
         self._push_job = None         # таймер отложенной выгрузки (10 с бездействия)
+        self._push_immediate = False  # v55 fix: активен немедленный таймер выгрузки
+                                      # (IMMEDIATE_PUSH_MS) — обычный schedule_push()
+                                      # не откатывает его обратно на IDLE_PUSH_MS
         self._retry_job = None        # таймер авто-повтора выгрузки после сбоя связи
         self._startup_retry_job = None  # таймер авто-повтора стартовой синхронизации (v44)
         self._redraw_job = None       # таймер отложенной перерисовки ссылок/подсветки (v46)
@@ -2634,6 +2637,14 @@ class NotesApp:
     def schedule_push(self, immediate: bool = False):
         if getattr(self, "_merge_deferred", False):
             return  # конфликт отложен: авто-выгрузка приостановлена
+        # v55 fix: при немедленном вызове старый таймер (10 с от ввода текста)
+        # отменяем НЕМЕДЛЕННО и до всех guard'ов ниже — иначе ранний return
+        # (sync_running, _pending, токен, открытый диалог) оставлял живым
+        # IDLE_PUSH_MS-таймер, и финальная выгрузка после слияния ждала
+        # 10 секунд вместо IMMEDIATE_PUSH_MS (живой тест на двух машинах)
+        if immediate and self._push_job is not None:
+            self.root.after_cancel(self._push_job)
+            self._push_job = None
         if self._merge_dialog_open:
             return  # v53: идёт диалог слияния — не запускаем выгрузку
         """Запланировать выгрузку: сработает, если 10 секунд не было правок.
@@ -2644,13 +2655,22 @@ class NotesApp:
             return
         if not read_token():
             return
+        # v55 fix: активен немедленный таймер после слияния — обычный вызов
+        # (KeyRelease-правка, «ready», _set_pending_state) НЕ откатывает его
+        # обратно на IDLE_PUSH_MS. Флаг сам сбросится, когда таймер сработает
+        # (_idle_push) или будет отменён в любом другом месте — там всегда
+        # _push_job становится None, так что «залипнуть» guard не может
+        if not immediate and self._push_immediate and self._push_job is not None:
+            return
         if self._push_job is not None:
             self.root.after_cancel(self._push_job)
+        self._push_immediate = immediate
         delay = IMMEDIATE_PUSH_MS if immediate else IDLE_PUSH_MS
         self._push_job = self.root.after(delay, self._idle_push)
 
     def _idle_push(self):
         self._push_job = None
+        self._push_immediate = False
         if self._merge_dialog_open:
             return  # v53: идёт диалог слияния — выгрузка после решения
         if not self._pending:
