@@ -2785,6 +2785,21 @@ class NotesApp:
             info = load_sync_info()
             save_sync_info({"remote_modified": payload["remote_modified"],
                             "local_synced_mtime": info.get("local_synced_mtime")})
+            # v55 (пункт 4): на пометках различий нет, но на Диске мог появиться
+            # новый (в том числе пустой) раздел — план слияния его не покрывает,
+            # поэтому прогоняем _merge_apply с пустым планом: блок «v55 (А)»
+            # скопирует недостающие разделы в структуру (иначе пустой раздел
+            # терялся бы навсегда — базовая линия уже обновлена выше)
+            secs_before = len(self.data)
+            _merge_apply(self.data, payload["remote"], [], {}, [],
+                         payload.get("baseline"))
+            if len(self.data) != secs_before:
+                if not write_data_file(self.data):
+                    self._set_banner("Не удалось сохранить локально — обновление отменено", "red")
+                    return
+                self.refresh_sections()
+                self._mark_pending()   # жёлтый «Ожидаю синхронизацию» + выгрузка
+                return
             if payload.get("upload"):
                 # локально есть заметки, которых нет на ЯДиске (или удалённая
                 # здесь заметка при спокойном ЯДиске) — выгрузить: зелёный
@@ -2817,6 +2832,13 @@ class NotesApp:
             if not getattr(self, "_merge_deferred", False):
                 if (self._dirty_keys or self._struct_dirty) and not self._pending:
                     self._set_pending_state()
+            # v55 (пункт 4, проблема 2): schedule_push из тела слияния
+            # вызывался при _merge_dialog_open == True и игнорировался,
+            # а запасной путь выше не срабатывал при уже установленном
+            # _pending — отложенная выгрузка не планировалась. Перепланируем
+            # её после закрытия диалога; сам schedule_push проверяет
+            # _pending, _merge_deferred, sync_running и токен
+            self.schedule_push()
 
     def _handle_merge_inner(self, payload, download, conflicts, deletes,
                             del_conflicts, ri, n_all):
@@ -2916,13 +2938,18 @@ class NotesApp:
             # больше не «ожидают выгрузку»
             for k in set(download) | set(restores) | set(delete_keys):
                 self._dirty_keys.discard(k)
+            # v55 (пункт 4, проблема 1): после слияния всегда перерисовываем
+            # дерево разделов — иначе новые разделы с другой машины (в том
+            # числе пустой) попадают в self.data и файл, но не видны на
+            # экране до перезапуска: refresh_notes перерисовывает только
+            # заметки текущего раздела
+            self.refresh_sections()
             self.refresh_notes()
             cur_key = (self.current_section, self.current_note)
             if self.current_section and not self.get_section(self.current_section):
                 # раздел опустел и исчез — как после удаления раздела
                 self.current_section = None
                 self.current_note = None
-                self.refresh_sections()
                 self.refresh_notes()
                 self._editor_set("")
             elif self.current_note and cur_key in delete_keys:
