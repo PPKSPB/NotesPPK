@@ -260,7 +260,15 @@ def plan_merge(local: List[Dict[str, Any]], remote: List[Dict[str, Any]],
                 # на другой машине
                 braw = base.get(_base_key(key))
                 b = tuple(braw) if isinstance(braw, (list, tuple)) and len(braw) == 2 else None
-                l_changed = True if b is None else (b != ((l.get("text") or ""), lt))
+                if b is None:
+                    # v55: заметки нет и в снимке — она СОЗДАНА здесь после
+                    # базовой линии (а не просто правлена). Удаление её
+                    # раздела на другой машине не может её тронуть: ключ
+                    # остаётся в снимке baseline, чтобы вопрос повторился
+                    # при следующей сверке, пока пользователь не ответит
+                    del_conflicts.append(key)  # новая здесь, удалена там
+                    continue
+                l_changed = b != ((l.get("text") or ""), lt)
                 if l_changed:
                     del_conflicts.append(key)  # изменена здесь, удалена там
                 else:

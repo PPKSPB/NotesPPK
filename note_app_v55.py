@@ -348,6 +348,7 @@ from config import (
     FONT_BANNER, FONT_HEADER, FONT_EDITOR,
     UNDO_LIMIT,
     IDLE_PUSH_MS, REDRAW_MS, SEARCH_RECOUNT_MS, RETRY_PUSH_MS, RETRY_STARTUP_MS,
+    IMMEDIATE_PUSH_MS,
     THEMES,
 )
 
@@ -2630,19 +2631,23 @@ class NotesApp:
             self.root.after_cancel(self._retry_job)
             self._retry_job = None
 
-    def schedule_push(self):
+    def schedule_push(self, immediate: bool = False):
         if getattr(self, "_merge_deferred", False):
             return  # конфликт отложен: авто-выгрузка приостановлена
         if self._merge_dialog_open:
             return  # v53: идёт диалог слияния — не запускаем выгрузку
-        """Запланировать выгрузку: сработает, если 10 секунд не было правок."""
+        """Запланировать выгрузку: сработает, если 10 секунд не было правок.
+        immediate=True — практически мгновенно (IMMEDIATE_PUSH_MS): после
+        слияния и явного выбора в диалоге конфликта ждать 10 секунд не нужно
+        (v55)."""
         if self.sync_running or not self.editing_allowed or not self._pending:
             return
         if not read_token():
             return
         if self._push_job is not None:
             self.root.after_cancel(self._push_job)
-        self._push_job = self.root.after(IDLE_PUSH_MS, self._idle_push)
+        delay = IMMEDIATE_PUSH_MS if immediate else IDLE_PUSH_MS
+        self._push_job = self.root.after(delay, self._idle_push)
 
     def _idle_push(self):
         self._push_job = None
@@ -2837,8 +2842,12 @@ class NotesApp:
             # а запасной путь выше не срабатывал при уже установленном
             # _pending — отложенная выгрузка не планировалась. Перепланируем
             # её после закрытия диалога; сам schedule_push проверяет
-            # _pending, _merge_deferred, sync_running и токен
-            self.schedule_push()
+            # _pending, _merge_deferred, sync_running и токен.
+            # v55 (пауза после слияния): диалог закрыт явным выбором —
+            # выгрузка практически мгновенно (IMMEDIATE_PUSH_MS), без
+            # ожидания IDLE_PUSH_MS; отложенный конфликт выгрузку не план-
+            # ирует вообще (первый guard)
+            self.schedule_push(immediate=True)
 
     def _handle_merge_inner(self, payload, download, conflicts, deletes,
                             del_conflicts, ri, n_all):
@@ -2892,6 +2901,20 @@ class NotesApp:
                 del_decisions[key] = ("delete" if key not in _notes_index(self.data)
                                       else "keep")
         restores = [k for k, v in del_decisions.items() if v == "restore"]
+        # v55: якорь новой заметки при удалении её раздела на другой машине.
+        # Ключ (раздел, заголовок) есть локально и в снимке baseline (раздел
+        # существовал на последней синхронизации), но НЕ в del_conflicts —
+        # значит, план посчитал заметку новой здесь (её нет в снимке), хотя
+        # раздел удалён на Машине А. Молча удалять нельзя ни при каких
+        # условиях: если в _merge_apply раздел исчез локально (как
+        # опустевший, нет в remote) — восстанавливаем заметку в свой раздел
+        # (раздел пересоздастся выгрузкой); если она уже на месте — помечаем
+        # как «осталась здесь» (_dirty_keys → needs_upload), чтобы дошла
+        # до ЯДиска
+        li0 = _notes_index(self.data)
+        anchored = [key for key in list(del_decisions) + list(deletes)
+                    if key in li0 and key not in del_conflicts]
+        restores = restores + anchored
         delete_keys = list(deletes) + [k for k, v in del_decisions.items()
                                        if v == "delete"]
         snapshot = copy.deepcopy(self.data)
@@ -2900,9 +2923,11 @@ class NotesApp:
                                         delete_keys,
                                         payload.get("baseline"))  # v55 А
         adopted = {k: (ri.get(k) or {}).get("text", "")
-                   for k in set(download) | set(restores) | set(decisions)
-                   if decisions.get(k) == "remote" or k in set(download)
-                   or k in set(restores)}
+                   for k in set(download) | set(decisions)
+                   if decisions.get(k) == "remote" or k in set(download)}
+        # v55: якоря новой заметки при удалении её раздела на другой машине
+        # в adopted НЕ включаются: это не «версия ЯДиска» (её в облаке нет),
+        # а локальная заметка, ожидающая выгрузки (см. _dirty_keys ниже)
         # v50: базовая линия после слияния. Скачанным и решённым в пользу
         # ЯДиска — состояние ЯДиска (локальная копия совпала с облачной);
         # решённым в пользу пользователя — тоже состояние ЯДиска: его версия
@@ -2934,10 +2959,6 @@ class NotesApp:
                 return
             save_sync_info(info)
             self._refresh_cloud_texts()
-            # скачанные и решённые в пользу ЯДиска ключи, а также удалённые
-            # больше не «ожидают выгрузку»
-            for k in set(download) | set(restores) | set(delete_keys):
-                self._dirty_keys.discard(k)
             # v55 (пункт 4, проблема 1): после слияния всегда перерисовываем
             # дерево разделов — иначе новые разделы с другой машины (в том
             # числе пустой) попадают в self.data и файл, но не видны на
@@ -2945,6 +2966,17 @@ class NotesApp:
             # заметки текущего раздела
             self.refresh_sections()
             self.refresh_notes()
+            # скачанные и решённые в пользу ЯДиска ключи, а также удалённые
+            # больше не «ожидают выгрузку». v55: якоря новой заметки при
+            # удалении её раздела на другой машине (restores) — НЕ списываются:
+            # они обязаны уйти на ЯДиск, поэтому помечаются как ожидающие
+            # выгрузки (_dirty_keys), а не чистятся
+            for k in set(download) | set(delete_keys):
+                self._dirty_keys.discard(k)
+            for k in restores:
+                if k in set(download):
+                    continue
+                self._dirty_keys.add(k)
             cur_key = (self.current_section, self.current_note)
             if self.current_section and not self.get_section(self.current_section):
                 # раздел опустел и исчез — как после удаления раздела
@@ -2975,7 +3007,9 @@ class NotesApp:
             if needs_upload:
                 self._set_banner(f"Обновлено с Яндекс Диска: скачано {changed}, "
                                  f"удалено {deleted}; ожидаю выгрузку", "yellow")
-                self.schedule_push()
+                # v55: выбор в диалоге сделан — выгрузка практически
+                # мгновенно, без 10-секундной паузы бездействия
+                self.schedule_push(immediate=True)
                 if del_decisions and not self._pending:
                     # например, «Удалить» в конфликте «удалено здесь / изменено
                     # там»: локально менять нечего, но решение надо выгрузить
