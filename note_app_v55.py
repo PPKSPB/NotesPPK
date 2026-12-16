@@ -313,10 +313,12 @@ Python 3.8+, только стандартная библиотека.
            обновления показывает число удалений. Опустевшие после удаления
            разделы, которых нет на ЯДиске, тоже убираются.
 
-Версия: v54 — модульный рефакторинг завершён (шаги 1–5): код разделён
-           на модули config.py (L0), storage.py (L1), sync.py (L1/L2),
-           dialogs.py (диалоги) и этот файл note_app_v54.py (точка
-           входа, UI). Поведение программы не менялось.
+Версия: v55 — доработка синхронизации (sync.py): слияние сохраняет разделы,
+           созданные на любой из машин относительно базовой линии; выгрузка
+           защищена ETag/If-Match (HTTP 412/409 → слияние вместо перезаписи);
+           сетевые запросы получили бэкофф на HTTP 429 (2 → 4 → 8 с).
+           note_app_v54.py переименован в note_app_v55.py (git mv, история
+           сохранена); APP_VERSION = «v55» в config.py.
 """
 
 import json
@@ -2299,17 +2301,25 @@ class NotesApp:
         self.schedule_push()
 
     def force_push_now(self):
+        """Ctrl+S: немедленная выгрузка правок на Диск, без ожидания паузы
+        в 10 секунд. Выгрузка уже идёт — вторую не запускаем; выгружать
+        нечего — зелёное «Синхронизировано»; Диск не подключён — красное
+        сообщение.
+        v55 (задача 3А): ручное нажатие сбрасывает паузу «Отложено» —
+        сразу запускается полная сверка (диалог конфликта поднимется
+        заново, если конфликт ещё актуален), а не просто баннер паузы.
+        v55 (задача 3Б): перед немедленной выгрузкой отменяются таймеры
+        отложенной выгрузки (_push_job) и авто-повтора (_retry_job),
+        чтобы они не конкурировали с Ctrl+S."""
         if getattr(self, "_merge_deferred", False):
-            self._set_banner("Конфликт отложен — синхронизация приостановлена "
-                             "(Опции → Синхронизация → Синхронизировать сейчас)", "yellow")
+            # 3А: Ctrl+S — явный запрос на синхронизацию; пауза снята,
+            # start_sync проведёт полную сверку и поднимет диалог заново
+            self._merge_deferred = False
+            self.start_sync()
             return
         if self._merge_dialog_open:
             self._set_banner("Идёт слияние — выгрузка после решения", "yellow")
             return
-        """Ctrl+S: немедленная выгрузка правок на Диск, без ожидания паузы
-        в 10 секунд. Выгрузка уже идёт — вторую не запускаем; выгружать
-        нечего — зелёное «Синхронизировано»; Диск не подключён — красное
-        сообщение."""
         if not self.editing_allowed and not self.sync_running:
             # редактор заблокирован вне идущей синхронизации (старт не удался):
             # Ctrl+S запускает полную сверку с Диском, а не «Синхронизировано»
@@ -2328,6 +2338,11 @@ class NotesApp:
         if not self._pending:
             self._ready_banner()
             return
+        # v55 (задача 3Б): отменяем отложенный таймер и авто-повтор — иначе
+        # старый _push_job мог сработать во время выгрузки или сразу после
+        # «ready» и оставить жёлтый «Ожидаю синхронизацию» (например, после
+        # удаления заметки, когда выгрузка ждала второго нажатия Ctrl+S)
+        self._cancel_push_jobs()
         self.push_to_cloud()
 
     def add_note(self):
@@ -2603,6 +2618,18 @@ class NotesApp:
         self._pending = bool(self._dirty_keys) or self._struct_dirty
         return self._pending
 
+    def _cancel_push_jobs(self):
+        """v55 (задача 3Б): отмена таймера отложенной выгрузки и таймера
+        авто-повтора после сбоя связи. Вызывается перед немедленной
+        выгрузкой по Ctrl+S — гонка «таймера против Ctrl+S» больше не
+        оставляет жёлтый баннер без выгрузки."""
+        if self._push_job is not None:
+            self.root.after_cancel(self._push_job)
+            self._push_job = None
+        if self._retry_job is not None:
+            self.root.after_cancel(self._retry_job)
+            self._retry_job = None
+
     def schedule_push(self):
         if getattr(self, "_merge_deferred", False):
             return  # конфликт отложен: авто-выгрузка приостановлена
@@ -2648,6 +2675,12 @@ class NotesApp:
             return
         if self._merge_dialog_open:
             return  # v53: идёт диалог слияния — выгрузка после решения
+        # v55 (задача 3Б): отложенный таймер больше не нужен — отменяем,
+        # чтобы старый _push_job не сработал во время выгрузки (повторная
+        # выгрузка и жёлтый «Ожидаю синхронизацию» после «ready»)
+        if self._push_job is not None:
+            self.root.after_cancel(self._push_job)
+            self._push_job = None
         self._commit_editor_to_model()   # v53 (G2): свежий текст в модель до выгрузки
         token = read_token()
         if not token:
@@ -2842,7 +2875,8 @@ class NotesApp:
         snapshot = copy.deepcopy(self.data)
         changed, deleted = _merge_apply(self.data, payload["remote"],
                                         list(download) + restores, decisions,
-                                        delete_keys)
+                                        delete_keys,
+                                        payload.get("baseline"))  # v55 А
         adopted = {k: (ri.get(k) or {}).get("text", "")
                    for k in set(download) | set(restores) | set(decisions)
                    if decisions.get(k) == "remote" or k in set(download)
@@ -2856,6 +2890,10 @@ class NotesApp:
         # v52: удалённые (молча и по решению «Удалить») выходят из снимка —
         # иначе вопрос об удалении повторился бы при каждой сверке.
         info = {"remote_modified": payload["remote_modified"],
+                # v55 Б: etag облачной версии — чтобы If-Match при выгрузке
+                # сверялся с ней, а не со стёртым/старым значением
+                "remote_etag": (payload.get("remote_etag")
+                                or load_sync_info().get("remote_etag", "")),
                 "local_synced_mtime": (os.path.getmtime(DATA_FILE) if (changed or deleted)
                                        else load_sync_info().get("local_synced_mtime"))}
         new_base = dict(load_sync_info().get("notes_baseline") or {})
@@ -2896,13 +2934,27 @@ class NotesApp:
             elif self.current_note and cur_key in adopted:
                 self._editor_set(adopted[cur_key])   # v53 (G5): теги ссылок и подсветка поиска
             self._refresh_status()
-            self._set_banner(f"Обновлено с Яндекс Диска: скачано {changed}, "
-                             f"удалено {deleted}; ожидаю выгрузку", "yellow")
-            self.schedule_push()
-            if del_decisions and not self._pending:
-                # например, «Удалить» в конфликте «удалено здесь / изменено
-                # там»: локально менять нечего, но решение надо выгрузить
-                self._set_pending_state()
+            # v55 (задача 2): жёлтый «ожидаю выгрузку» и планирование
+            # выгрузки — только если реально есть локальные изменения для
+            # отправки на ЯДиск: победы локальных версий, решения
+            # «оставить/удалить», невыгруженные правки (_dirty_keys) или
+            # структура (_struct_dirty). Если всё решено в пользу ЯДиска,
+            # базовая линия уже обновлена выше — зелёный «Синхронизировано»
+            # без лишней выгрузки (раньше жёлтый ставился всегда, даже
+            # когда в конфликте выбрана версия ЯДиска)
+            needs_upload = (any(v == "local" for v in decisions.values())
+                            or any(v in ("keep", "delete") for v in del_decisions.values())
+                            or bool(self._dirty_keys) or self._struct_dirty)
+            if needs_upload:
+                self._set_banner(f"Обновлено с Яндекс Диска: скачано {changed}, "
+                                 f"удалено {deleted}; ожидаю выгрузку", "yellow")
+                self.schedule_push()
+                if del_decisions and not self._pending:
+                    # например, «Удалить» в конфликте «удалено здесь / изменено
+                    # там»: локально менять нечего, но решение надо выгрузить
+                    self._set_pending_state()
+            else:
+                self._ready_banner("Синхронизировано (заметки обновлены с Яндекс Диска)")
         else:
             # скачанного не было (конфликты решены в пользу локальных версий).
             # В снимке выше решённые заметки помечены как «изменённые локально»:
@@ -2915,6 +2967,10 @@ class NotesApp:
                 for k, v in del_decisions.items():
                     if v == "keep":   # заметка остаётся — уйдёт выгрузкой
                         self._dirty_keys.add(k)
+            # v55 (задача 2): жёлтый «ожидаю выгрузку» — только если есть
+            # реальные локальные изменения для отправки; если всё решено
+            # в пользу ЯДиска, выгружать нечего — зелёный «Синхронизировано»
+            if self._dirty_keys:
                 self._set_pending_state()
                 self._set_banner("Обновлено с Яндекс Диска: локальные версии сохранены; ожидаю выгрузку",
                                  "yellow")

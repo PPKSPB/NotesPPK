@@ -9,9 +9,10 @@
   • ask_delete — подтверждение удаления (v51: собственное окно вместо
     системного messagebox, Esc — «Отмена», Enter — «Удалить»);
   • ask_summary — сводка по обновлению с Яндекс Диска («посмотреть
-    конфликты по одному» / «везде оставить локальные» / «отложить всё»);
+    конфликты по одному» / «оставить локальные (перезаписать ЯДиск)» /
+    «отложить (решить позже)»);
   • ask_conflict — конфликт версий одной заметки (взять с ЯДиска /
-    оставить вашу / отложить);
+    оставить вашу (перезаписать ЯДиск) / отложить (решить позже));
   • ask_delete_conflict — конфликт «удаление/правка» (v52);
   • connect_dialog — ввод OAuth-токена для подключения Яндекс Диска;
   • помощники: center_dialog (центрирование по главному окну, v49),
@@ -315,20 +316,27 @@ def ask_summary(root: tk.Misc, pal: Dict[str, str],
     head += "\nНеконфликтные заметки обновятся сразу."
     tk.Label(frm, justify="left", wraplength=430,
              text=head).pack(anchor="w")
+    # v55 (задача 1): пояснение разницы между перезаписью ЯДиска и паузой
+    tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
+             text=("Оставить локальные — ваши версии перезапишут Яндекс Диск.\n"
+                   "Отложить (решить позже) — сейчас ничего не менять; решить\n"
+                   "позже (Опции → Синхронизация → Синхронизировать сейчас).")
+             ).pack(anchor="w", pady=(8, 0))
     box = tk.Frame(frm)
     box.pack(fill="x", pady=(10, 0))
     choice = {"v": None}
     def pick(v):
         choice["v"] = v
         win.destroy()
-    tk.Button(box, text="Посмотреть конфликты по одному", width=28,
+    # v55 (задача 1): ширины кнопок — по длине текста, ничего не обрезается
+    tk.Button(box, text="Посмотреть конфликты по одному", width=31,
               command=lambda: pick("each")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Везде оставить локальные", width=24,
+    tk.Button(box, text="Оставить локальные (перезаписать ЯДиск)", width=41,
               command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Отложить всё", width=14,
+    tk.Button(box, text="Отложить (решить позже)", width=25,
               command=lambda: pick("defer")).pack(side="left")
-    # v51: Esc и крестик — «Отложить всё», как и в диалоге конфликта;
-    # раньше крестик молча оставлял локальные версии
+    # v51: Esc и крестик — «Отложить (решить позже)», как и в диалоге
+    # конфликта; раньше крестик молча оставлял локальные версии
     win.protocol("WM_DELETE_WINDOW", lambda: pick("defer"))
     win.bind("<Escape>", lambda e: pick("defer"))
     retheme_dialog(win, pal)
@@ -370,18 +378,20 @@ def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
     def pick(v):
         choice["v"] = v
         win.destroy()
+    # v55 (задача 1): ширины кнопок — по длине текста, ничего не обрезается
     tk.Button(box, text="Взять версию с Яндекс Диска", width=28,
               command=lambda: pick("remote")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Оставить вашу версию", width=20,
+    tk.Button(box, text="Оставить вашу (перезаписать ЯДиск)", width=38,
               command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Отложить", width=12,
+    tk.Button(box, text="Отложить (решить позже)", width=25,
               command=lambda: pick("defer")).pack(side="left")
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
              text=("Взять с Яндекс Диска — локальный текст заменится; ваша правка не пропадёт: "
                    "сохранится в резервных копиях.\n"
-                   "Оставить вашу — локальный текст останется и будет выгружен на Яндекс Диск.\n"
-                   "Отложить — сейчас ничего не менять; вопрос повторится при следующей "
-                   "проверке синхронизации.")).pack(anchor="w", pady=(10, 0))
+                   "Оставить вашу (перезаписать ЯДиск) — версия на ЯДиске будет заменена\n"
+                   "вашей и уйдёт выгрузкой на Яндекс Диск.\n"
+                   "Отложить (решить позже) — сейчас ничего не менять; вопрос повторится "
+                   "при следующей проверке синхронизации.")).pack(anchor="w", pady=(10, 0))
     win.bind("<Escape>", lambda e: pick("defer"))  # v51: Esc — как «Отложить»
     retheme_dialog(win, pal)
     win.update_idletasks()
@@ -410,15 +420,15 @@ def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str]
         btn_keep, val_keep = "Вернуть заметку", "restore"
         hint = ("Вернуть — заметка останется со своей версией с Яндекс Диска.\n"
                 "Удалить — заметка будет удалена и здесь; правка с ЯДиска не сохранится.\n"
-                "Отложить — сейчас ничего не менять; вопрос повторится при следующей "
-                "проверке синхронизации.")
+                "Отложить (решить позже) — сейчас ничего не менять; вопрос повторится "
+                "при следующей проверке синхронизации.")
     else:
         head = (f"Заметка «{title}» удалена на Яндекс Диске, но здесь она изменена.")
         btn_keep, val_keep = "Оставить здесь", "keep"
         hint = ("Оставить — ваша версия останется и будет выгружена на Яндекс Диск.\n"
                 "Удалить — заметка исчезнет и с этого компьютера (как на ЯДиске).\n"
-                "Отложить — сейчас ничего не менять; вопрос повторится при следующей "
-                "проверке синхронизации.")
+                "Отложить (решить позже) — сейчас ничего не менять; вопрос повторится "
+                "при следующей проверке синхронизации.")
     tk.Label(frm, justify="left", wraplength=430, text=head).pack(anchor="w")
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
              text=hint).pack(anchor="w", pady=(8, 0))
@@ -432,7 +442,8 @@ def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str]
               command=lambda: pick(val_keep)).pack(side="left", padx=(0, 6))
     tk.Button(box, text="Удалить", width=12,
               command=lambda: pick("delete")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Отложить", width=12,
+    # v55 (задача 1): «Отложить (решить позже)» — пауза, а не перезапись
+    tk.Button(box, text="Отложить (решить позже)", width=25,
               command=lambda: pick("defer")).pack(side="left")
     win.bind("<Escape>", lambda e: pick("defer"))  # v51-стиль: Esc — как «Отложить»
     retheme_dialog(win, pal)
