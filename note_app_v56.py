@@ -634,6 +634,7 @@ class NotesApp:
         self._pending = False         # есть несинхронизированные изменения
         self._dirty_keys = set()      # v52: ключи заметок с невыгруженным текстом
         self._struct_dirty = False    # v52: структурные правки, не ушедшие на ЯДиск
+        self._struct_rev = 0          # v56: монотонный счётчик структурных ревизий
         self._push_job = None         # таймер отложенной выгрузки (10 с бездействия)
         self._push_immediate = False  # v55 fix: активен немедленный таймер выгрузки
                                       # (IMMEDIATE_PUSH_MS) — обычный schedule_push()
@@ -2668,13 +2669,21 @@ class NotesApp:
 
     def _remote_state_for_put(self, token, to=REQUEST_TIMEOUT):
         """«Второй GET» перед PUT — вся логика сверки в sync.remote_state_for_put.
-        Возврат: "same"/"changed"/"auth"/"error" (подробности — там же)."""
-        return remote_state_for_put(token, timeout=to)
+        Возврат: "same"/"changed"/"auth"/"error" (подробности — там же).
+        v56: sync.remote_state_for_put возвращает пару (state, etag);
+        обёртка оставляет прежний контракт — только state."""
+        state, _remote_etag = remote_state_for_put(token, timeout=to)
+        return state
 
-    def _do_upload(self, token, first_time=False, quick=False, timeout=None):
-        """Тонкая обёртка: выгрузка notes_data.json на ЯДиск — в sync.do_upload."""
-        return do_upload(token, self.data, first_time=first_time,
-                         quick=quick, timeout=timeout)
+    def _do_upload(self, token, first_time=False, quick=False, timeout=None,
+                   snapshot_data=None, payload_bytes=None, local_mtime=None):
+        """Тонкая обёртка: выгрузка notes_data.json на ЯДиск — в sync.do_upload.
+        v56: пропуск заморозки (snapshot_data/payload_bytes/local_mtime);
+        без них do_upload сериализует payload из переданной self.data —
+        содержимое DATA_FILE с диска не перечитывается."""
+        return do_upload(token, self.data, snapshot_data=snapshot_data,
+                         payload_bytes=payload_bytes, local_mtime=local_mtime,
+                         first_time=first_time, quick=quick, timeout=timeout)
 
     # Тайминги (IDLE_PUSH_MS, REDRAW_MS, SEARCH_RECOUNT_MS, RETRY_PUSH_MS,
     # RETRY_STARTUP_MS) теперь заданы в config.py и доступны как имена
@@ -2722,6 +2731,7 @@ class NotesApp:
         пока правки не выгружены — жёлтый «Ожидаю синхронизацию», а не
         зелёное «Синхронизировано» от прошлого обмена с Диском."""
         self._struct_dirty = True
+        self._struct_rev += 1         # v56: ревизия↑ — handler «ready» сверит её
         self._set_pending_state()
 
     def _mark_note_dirty(self):
@@ -2855,6 +2865,16 @@ class NotesApp:
         self._push_struct = self._struct_dirty    # v52: структурные правки старта
         self._dirty_during_push = set()           # v52: правки, набранные ВО ВРЕМЯ выгрузки
         self._struct_dirty = False
+        # v56: заморозка снимка в главном потоке UI — payload и baseline
+        # берутся из одного состояния данных; фоновый поток диск не читает
+        snapshot_data = copy.deepcopy(self.data)
+        payload_bytes = json.dumps(snapshot_data, ensure_ascii=False,
+                                   indent=2).encode("utf-8")
+        try:
+            local_mtime = os.path.getmtime(DATA_FILE)
+        except OSError:
+            local_mtime = None
+        sent_struct_rev = self._struct_rev    # v56: ревизия, которую несёт выгрузка
         # v53fix2 (B): «Выгружаю…» — только после сверки метаданных.
         # До этого — честное «Сверяю…»: при чужой версии на ЯДиске баннер
         # не будет обманывать «Выгружаю…», а сменится на «слияние».
@@ -2867,9 +2887,19 @@ class NotesApp:
             # «Синхронизировать сейчас»); сбой связи не мешает выгрузке.
             # Вся логика — в sync.run_push; честный баннер «Выгружаю…»
             # (v53fix2 B) ставится через callback перед началом PUT.
-            self.q.put(run_push(token, self.data,
-                                on_upload_starting=lambda: self.q.put(
-                                    ("upload_starting", None))))
+            ev = run_push(token, self.data,
+                          snapshot_data=snapshot_data,
+                          payload_bytes=payload_bytes,
+                          local_mtime=local_mtime,
+                          on_upload_starting=lambda: self.q.put(
+                              ("upload_starting", None)))
+            kind, payload = ev
+            if kind == "ready":
+                # v56: результат несёт отправленную ревизию — handler
+                # «ready» решит, сбрасывать ли _struct_dirty
+                ev = ("ready", {"message": payload,
+                                "sent_struct_rev": sent_struct_rev})
+            self.q.put(ev)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -3235,6 +3265,13 @@ class NotesApp:
             return  # окно закрывается: итог закрытия не перебивают события прошлых потоков
         kind, payload = msg
         if kind == "ready":
+            # v56: результат выгрузки может прийти словарём
+            # {"message", "sent_struct_rev"}; прочие источники «ready»
+            # (run_start_sync) передают обычную строку — совместимость
+            sent_struct_rev = None
+            if isinstance(payload, dict):
+                sent_struct_rev = payload.get("sent_struct_rev")
+                payload = payload.get("message", "")
             # v52: учёт по заметкам — выгруженным считается то, что было
             # в модели к старту выгрузки (_push_keys/_push_struct); правки,
             # набранные во время выгрузки, остаются честно «ожидающими»
@@ -3242,8 +3279,14 @@ class NotesApp:
             self._dirty_keys -= (getattr(self, "_push_keys", set()) - during)
             self._dirty_during_push = set()
             if getattr(self, "_push_struct", False):
-                self._struct_dirty = False   # v53 (G3): структурная правка ушла
-                self._push_struct = False
+                if sent_struct_rev is None or self._struct_rev == sent_struct_rev:
+                    self._struct_dirty = False   # v53 (G3): структурная правка ушла
+                    self._push_struct = False
+                else:
+                    # v56: за время выгрузки прошла новая структурная
+                    # правка — флаг не теряем; _recompute_pending поднимет
+                    # _pending и schedule_push поставит повторный push
+                    self._struct_dirty = True
             self._recompute_pending()
             if self._pending:
                 self._set_banner("Ожидаю синхронизацию", "yellow")

@@ -131,7 +131,7 @@ def write_data_file(data: Any) -> bool:
     файла, и каждая запись падала). Если на диске уже ровно это содержимое —
     запись пропускается (кольцо копий не разбавляется дублями).
     Возвращает True при успехе."""
-    tmp = DATA_FILE + ".tmp"
+    tmp = f"{DATA_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
     try:
         try:
             new_text = json.dumps(data, ensure_ascii=False, indent=2)
@@ -303,11 +303,18 @@ def save_sync_info(info: Dict[str, Any],
         info["sections_baseline"] = [s.get("name", "")
                                      for s in _iter_sections(data)
                                      if s.get("name")]
+    tmp_path = f"{SYNC_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
     try:
-        with open(SYNC_FILE, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())  # данные дойдут до диска до замены
+        os.replace(tmp_path, SYNC_FILE)  # атомарная замена целевого файла
     except OSError:
-        pass
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass   # временный файл не остаётся мусором
 
 
 # ---------- токен Яндекс Диска: yd_token.json ----------

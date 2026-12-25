@@ -38,6 +38,7 @@ payload) или парой (bool, сообщение); промежуточны�
     ("upload_starting", None) — промежуточное: PUT начался (callback).
 """
 
+import copy
 import json
 import os
 import socket
@@ -463,7 +464,7 @@ def do_download(token: Optional[str], remote_modified: str) -> Event:
             return ("locked", "скачан повреждённый файл")
         daily_snapshot()           # v46: снимок локального состояния до перезаписи
         rotate_data_backups()      # текущая локальная версия уходит в резерв
-        tmp = DATA_FILE + ".tmp"
+        tmp = f"{DATA_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, DATA_FILE)
@@ -478,15 +479,19 @@ def do_download(token: Optional[str], remote_modified: str) -> Event:
 
 
 def remote_state_for_put(token: Optional[str],
-                         timeout: float = REQUEST_TIMEOUT) -> str:
+                         timeout: float = REQUEST_TIMEOUT) -> Tuple[str, str]:
     """«Второй GET» перед PUT (правка 04.12.2026): сверить метаданные файла
-    на ЯДиске с записанным remote_modified. Возвращает:
-      "same"    — ЯДиск не менялся (или файла ещё нет): выгружаем как раньше;
-      "changed" — на ЯДиске чужие правки: выгрузку заменяет слияние
-                  (авто-выгрузка и Ctrl+S) или отмена (закрытие, выключение ПК);
-      "auth"    — токен недействителен;
-      "error"   — нет связи/сбой сервера: выгружаем как раньше (не хуже
-                  прежнего поведения, правки остаются локально в любом случае).
+    на ЯДиске с записанным remote_modified. Возвращает пару (state, remote_etag):
+      state:
+        "same"    — ЯДиск не менялся (или файла ещё нет): выгружаем как раньше;
+        "changed" — на ЯДиске чужие правки: выгрузку заменяет слияние
+                    (авто-выгрузка и Ctrl+S) или отмена (закрытие, выключение ПК);
+        "auth"    — токен недействителен;
+        "error"   — нет связи/сбой сервера: v56 строгий fail-closed —
+                    выгрузка запрещена, облако вслепую не перезаписываем;
+      remote_etag — актуальный ETag с «второго GET» (или ""), вызывающий
+                    передаёт его в do_upload() единым заголовком If-Match
+                    (v56: повторный GET метаданных внутри do_upload удалён).
     Между проверкой и PUT остаётся миллисекундная гонка; v55 (Б) сужает
     её до минимума: PUT уходит с заголовком If-Match (известный ETag),
     и сервер сам отклоняет выгрузку чужой версии (HTTP 412/409 →
@@ -494,15 +499,15 @@ def remote_state_for_put(token: Optional[str],
     try:
         status, meta = api_json(token, "GET", _meta_url(), timeout=timeout)
     except Exception:
-        return "error"
+        return "error", ""
     if status is None:
-        return "error"
+        return "error", ""
     if status == 401:
-        return "auth"
+        return "auth", ""
     if status == 404:
-        return "same"  # файла на ЯДиске ещё нет — выгрузка создаст его
+        return "same", ""  # файла на ЯДиске ещё нет — выгрузка создаст его
     if status != 200 or not meta:
-        return "error"
+        return "error", ""
     remote_modified = meta.get("modified", "")
     remote_etag = _extract_etag(meta)
     info = load_sync_info()
@@ -510,20 +515,31 @@ def remote_state_for_put(token: Optional[str],
         # базовой линии нет (notes_sync.json удалён/старый): затирать
         # чужое состояние нельзя — уходим в слияние, там решит
         # plan_merge (без линии — по датам правок)
-        return "changed" if remote_modified else "same"
+        return ("changed", remote_etag) if remote_modified else ("same", remote_etag)
     # v55 (Б): расхождение ETag — тоже чужая правка, даже если дата
     # изменения совпала (быстрая правка в ту же секунду)
     known_etag = info.get("remote_etag")
     if known_etag and remote_etag and remote_etag != known_etag:
-        return "changed"
-    return "changed" if remote_modified != info["remote_modified"] else "same"
+        return "changed", remote_etag
+    if remote_modified != info["remote_modified"]:
+        return "changed", remote_etag
+    return "same", remote_etag
 
 
 def do_upload(token: Optional[str], data: List[Dict[str, Any]],
+              snapshot_data: Optional[List[Dict[str, Any]]] = None,
+              payload_bytes: Optional[bytes] = None,
+              local_mtime: Optional[float] = None,
+              remote_etag: Optional[str] = None,
               first_time: bool = False, quick: bool = False,
               timeout: Optional[float] = None) -> Tuple[bool, str]:
     """Выгрузить локальный notes_data.json на ЯДиск и зафиксировать
     состояние синхронизации. Возвращает (успех, сообщение).
+    v56: payload берётся из готовых байт payload_bytes (или сериализуется
+    из замороженного снимка snapshot_data) — DATA_FILE с диска не
+    перечитывается, поэтому baseline и отправленные байты соответствуют
+    друг другу; remote_etag передаётся вызывающим из «второго GET»
+    (remote_state_for_put), повторный GET метаданных внутри удалён.
     v55 (Б): если сервер отклонил выгрузку по If-Match (HTTP 412/409 —
     чужая версия на ЯДиске), бросает RemoteChanged: вызывающий переводит
     операцию в ветку конфликта/слияния вместо перезаписи.
@@ -531,6 +547,18 @@ def do_upload(token: Optional[str], data: List[Dict[str, Any]],
     timeout — таймаут параметром вызова, а не правкой глобала (№5)."""
     try:
         to = REQUEST_TIMEOUT if timeout is None else timeout
+        # v56: заморозка — снимок и байты payload из одного состояния данных
+        snap = data if snapshot_data is None else snapshot_data
+        if payload_bytes is None:
+            payload_bytes = json.dumps(snap, ensure_ascii=False,
+                                       indent=2).encode("utf-8")
+        if local_mtime is None:
+            # заранее снятый mtime не передан — фиксируем текущий (только
+            # метаданные файла, содержимое DATA_FILE не читается)
+            try:
+                local_mtime = os.path.getmtime(DATA_FILE)
+            except OSError:
+                local_mtime = None
         if not os.path.exists(DATA_FILE):
             with open(DATA_FILE, "w", encoding="utf-8") as f:
                 json.dump([], f, ensure_ascii=False, indent=2)
@@ -555,25 +583,25 @@ def do_upload(token: Optional[str], data: List[Dict[str, Any]],
                 return False, f"Ошибка сервера Яндекса (HTTP {status}) — повтор не помог"
             break
         if status == 404:
-            return do_upload(token, data, first_time=True,
+            return do_upload(token, data, snapshot_data=snap,
+                             payload_bytes=payload_bytes,
+                             local_mtime=local_mtime,
+                             remote_etag=remote_etag, first_time=True,
                              quick=quick, timeout=timeout)  # папку снесли — создадим
         if status != 200 or not umeta or not umeta.get("href"):
             return False, f"HTTP {status} при получении ссылки выгрузки"
-        with open(DATA_FILE, "rb") as f:
-            payload = f.read()
         # v55 (Б): If-Match с известным ETag — защита от гонки «второй GET»:
-        # сервер отклонит PUT, если на ЯДиске уже чужая версия. Если ETag
-        # неизвестен (старый notes_sync.json) — сервер может его не
-        # поддерживать: заголовок просто игнорируется, и действует прежняя
-        # схема с проверкой метаданных перед выгрузкой.
-        known_etag = load_sync_info().get("remote_etag") or ""
-        if not known_etag:
-            mst, mmeta = api_json(token, "GET", _meta_url(), timeout=to)
-            known_etag = _extract_etag(mmeta) if mst == 200 else ""
+        # сервер отклонит PUT, если на ЯДиске уже чужая версия.
+        # v56: ETag берётся только из параметра вызова (единый источник —
+        # «второй GET» в remote_state_for_put); повторный GET метаданных
+        # внутри удалён. Если ETag неизвестен — сервер может его не
+        # поддерживать: заголовок просто не ставится.
+        known_etag = (remote_etag if remote_etag is not None
+                      else (load_sync_info().get("remote_etag") or ""))
         put_headers = {"If-Match": known_etag} if known_etag else None
         st = None
         for attempt in range(3):
-            st, _ = http_simple("PUT", umeta["href"], data=payload,
+            st, _ = http_simple("PUT", umeta["href"], data=payload_bytes,
                                 timeout=to, headers=put_headers)
             if st in (409, 412):
                 # чужая версия на ЯДиске: не перезаписываем и не повторяем —
@@ -590,17 +618,23 @@ def do_upload(token: Optional[str], data: List[Dict[str, Any]],
             break
         if st not in (201, 202):
             return False, f"HTTP {st} при выгрузке файла"
-        # зафиксировать состояние как синхронизированное (v55 Б: плюс ETag)
+        # зафиксировать состояние как синхронизированное
+        # (v55 Б: плюс ETag; v56: baseline и mtime — строго по отправленным
+        # payload_bytes/snapshot_data, а не по перечитанному с диска файлу)
         mstatus, meta = api_json(token, "GET", _meta_url(), timeout=to)
         new_etag = _extract_etag(meta) if mstatus == 200 else ""
-        save_sync_info({
+        saved = {
             "remote_modified": (meta.get("modified", "")
                                 if mstatus == 200 and meta
                                 else load_sync_info().get("remote_modified", "")),  # 2.2: сбой мета-запроса не стирает базу
             "remote_etag": (new_etag
                             or load_sync_info().get("remote_etag", "")),  # нет etag — прежний не стираем
-            "local_synced_mtime": os.path.getmtime(DATA_FILE)},
-            data)
+        }
+        if local_mtime is not None:
+            saved["local_synced_mtime"] = local_mtime
+        elif "local_synced_mtime" in load_sync_info():
+            saved["local_synced_mtime"] = load_sync_info()["local_synced_mtime"]
+        save_sync_info(saved, snap)
         return True, "Синхронизировано"
     except Exception as e:
         return False, str(e)
@@ -629,8 +663,15 @@ def run_start_sync(token: Optional[str], data: List[Dict[str, Any]],
 
         info = load_sync_info()
         remote_modified = meta.get("modified", "")
+        remote_etag = _extract_etag(meta)   # v56: etag сверяется наравне с датой
         has_baseline = bool(info.get("remote_modified"))
-        remote_changed = remote_modified != info.get("remote_modified", "")
+        # v56: remote_changed — и по дате, и по ETag/md5 (аналогично
+        # remote_state_for_put: расхождение контрольной суммы — чужая
+        # правка, даже если дата изменения совпала)
+        known_etag = info.get("remote_etag") or ""
+        remote_changed = (remote_modified != info.get("remote_modified", "")
+                          or bool(known_etag and remote_etag
+                                  and remote_etag != known_etag))
         try:
             local_mtime = os.path.getmtime(DATA_FILE)
         except OSError:
@@ -648,7 +689,7 @@ def run_start_sync(token: Optional[str], data: List[Dict[str, Any]],
             if baseline_choice == "download":
                 return ("download", remote_modified)
             if baseline_choice == "upload":
-                ok, msg = do_upload(token, data)
+                ok, msg = do_upload(token, data, remote_etag=remote_etag)
                 if ok:  # базовая линия считается только после успешной выгрузки
                     save_sync_info({"remote_modified": remote_modified,
                                     # v55 Б: etag, записанный do_upload, не стираем
@@ -665,7 +706,7 @@ def run_start_sync(token: Optional[str], data: List[Dict[str, Any]],
         if remote_changed:
             return ("download", remote_modified)
         if local_changed:
-            ok, msg = do_upload(token, data)
+            ok, msg = do_upload(token, data, remote_etag=remote_etag)
             return ("ready", msg) if ok else ("locked", msg)
         return ("ready", "Синхронизировано")
     except RemoteChanged:
@@ -731,6 +772,9 @@ def run_pull(token: Optional[str], local_data: List[Dict[str, Any]]) -> Event:
 
 
 def run_push(token: Optional[str], data: List[Dict[str, Any]],
+             snapshot_data: Optional[List[Dict[str, Any]]] = None,
+             payload_bytes: Optional[bytes] = None,
+             local_mtime: Optional[float] = None,
              on_upload_starting: Optional[Callable[[], None]] = None) -> Event:
     """Фоновая выгрузка локальных правок (раньше — замыкание worker в
     push_to_cloud UI-класса). Перед PUT делает «второй GET»: чужие правки
@@ -740,16 +784,39 @@ def run_push(token: Optional[str], data: List[Dict[str, Any]],
     непосредственно перед началом PUT, чтобы UI поставил честный баннер
     «Выгружаю на Яндекс Диск…» (v53fix2 B).
     Возвращает итоговое событие: ("ready"|"pushfail", сообщение) либо
-    ("auth", None) / ("conflict", None)."""
+    ("auth", None) / ("conflict", None).
+    v56: строгий fail-closed — при state == "error" («второй GET» не
+    прошёл) переход к do_upload запрещён, правки остаются в очереди."""
     try:
-        state = remote_state_for_put(token)
+        state, remote_etag = remote_state_for_put(token)
         if state == "auth":
             return ("auth", None)
         if state == "changed":
             return ("conflict", None)
+        if state == "error":
+            # v56 fail-closed: состояние облака неизвестно — выгрузка
+            # запрещена, чтобы вслепую не перезаписать чужие правки;
+            # данные остаются локально и уйдут при следующей попытке
+            return ("pushfail", "нет связи с Яндекс Диском — выгрузка "
+                                "отменена, правки останутся в очереди")
         if on_upload_starting is not None:
             on_upload_starting()
-        ok, msg = do_upload(token, data)
+        # v56: заморозка снимка — payload и baseline из одного состояния;
+        # UI-поток может передать готовый снимок (правка гонки payload/baseline)
+        if snapshot_data is None:
+            snapshot_data = copy.deepcopy(data)
+        if payload_bytes is None:
+            payload_bytes = json.dumps(snapshot_data, ensure_ascii=False,
+                                       indent=2).encode("utf-8")
+        if local_mtime is None:
+            try:
+                local_mtime = os.path.getmtime(DATA_FILE)
+            except OSError:
+                local_mtime = None
+        ok, msg = do_upload(token, data, snapshot_data=snapshot_data,
+                            payload_bytes=payload_bytes,
+                            local_mtime=local_mtime,
+                            remote_etag=remote_etag)
         return ("ready", msg) if ok else ("pushfail", msg)
     except RemoteChanged:
         # v55 (Б): сервер отклонил PUT по If-Match (HTTP 412/409) — чужая
