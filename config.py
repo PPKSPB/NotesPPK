@@ -15,7 +15,12 @@ import sys
 # ---------- версия приложения ----------
 
 APP_VERSION = "v56"
-APP_RELEASE_DATE = "2026-12-26"
+APP_RELEASE_DATE = "26.12.2026"
+
+# Данные для окна «О программе» (единый источник — этот файл)
+APP_AUTHOR = "Peter Porai-Koshits"
+APP_SITE = "https://github.com/PPKSPB/NotesPPK"
+APP_LICENSE = "MIT"
 
 # ---------- пути к файлам и каталогам ----------
 

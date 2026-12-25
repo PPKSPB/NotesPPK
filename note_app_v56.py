@@ -390,6 +390,7 @@ from sync import (
 from dialogs import (
     ask_name, ask_delete, ask_confirm, ask_summary, ask_conflict,
     ask_delete_conflict, ask_no_baseline, connect_dialog, show_message,
+    show_about,
 )
 
 migrate_old_file()
@@ -498,6 +499,12 @@ def _normalize_lookalike(s):
 _norm_cache = {}
 
 
+# Маркер результата поиска: в паре (раздел, заголовок) означает, что запись —
+# раздел (совпадение по названию), а не заметка. Сигнатор сравнивается по
+# идентичности, с заголовками заметок (строками) никогда не совпадёт.
+SEARCH_SECTION_TITLE = object()
+
+
 def search_normalize_raw(s):
     """Нормализация для поиска: латиница-двойники → кириллица, нижний
     регистр. Преобразование строго посимвольное (1 символ → 1 символ),
@@ -582,6 +589,27 @@ class _SnapText(tk.Text):
 
 
 class NotesApp:
+
+    @property
+    def sync_running(self):
+        """Флаг занятости синхронизации/выгрузки. Свойство, а не обычное
+        поле: сеттер сразу переводит кнопку «Синхронизировать сейчас» в
+        шапке в disabled/normal, поэтому все места, которые выставляют
+        sync_running, автоматически обновляют состояние кнопки."""
+        return self._sync_running
+
+    @sync_running.setter
+    def sync_running(self, value):
+        self._sync_running = bool(value)
+        btn = getattr(self, "btn_sync_now", None)
+        if btn is not None:
+            # tk.Button сам красит надпись гасившим disabledforeground
+            # (цвет задаётся в apply_theme под каждую тему)
+            try:
+                btn.config(state="disabled" if value else "normal")
+            except tk.TclError:
+                pass
+
     def __init__(self, root):
         self.root = root
         self.root.title("NotesPPK")
@@ -659,7 +687,8 @@ class NotesApp:
         self._pre_edit_cursor = None  # курсор непосредственно перед правкой
         self._last_edit_end_cursor = None  # курсор сразу после прошлой правки
         self.search_query = ""        # текущий поисковый запрос (пусто = без поиска)
-        self._search_results = []     # результаты поиска: [(раздел, заголовок)]
+        self._search_results = []     # результаты поиска: [(раздел, заголовок
+                                      # или SEARCH_SECTION_TITLE для раздела)]
         self._search_hits = []        # вхождения запроса в редакторе: [(начало, конец)]
         self._search_hit_pos = -1     # текущее вхождение для перехода по Enter
         self._cloud_texts = {}        # тексты, заведомо выгруженные на Диск (v42)
@@ -722,6 +751,39 @@ class NotesApp:
         # правый клик — скопировать весь текст сразу
         self.banner.bind("<Button-3>", self._copy_banner)
         self.banner.bind("<Control-KeyPress>", self._banner_ctrl_key)
+
+        # кнопка ручной синхронизации — правее баннера: компактная квадратная
+        # кнопка с векторным глифом системного иконочного шрифта Windows
+        # (Segoe MDL2 Assets «\uE895» — две круговые стрелки; если шрифт
+        # недоступен — Segoe UI Symbol «\u21BB»); обработчик тот же,
+        # что и у пункта «Опции → Синхронизация → Синхронизировать сейчас»;
+        # во время синхронизации/выгрузки гасится сеттером sync_running
+        try:
+            import tkinter.font as tkfont
+            _sync_fams = tkfont.families()
+        except tk.TclError:
+            _sync_fams = ()
+        if "Segoe MDL2 Assets" in _sync_fams:
+            sync_font, sync_glyph = ("Segoe MDL2 Assets", 12), "\uE895"
+        else:
+            sync_font, sync_glyph = ("Segoe UI Symbol", 12), "\u21BB"
+        self.btn_sync_now = tk.Button(header, text=sync_glyph, font=sync_font,
+                                      width=3, padx=1, pady=4,
+                                      highlightthickness=0, bd=1,
+                                      relief="solid", cursor="hand2",
+                                      command=self.start_sync)
+        self.btn_sync_now.pack(side="left", padx=(4, 8))
+        # всплывающая подсказка «Синхронизировать сейчас» при наведении
+        self.btn_sync_now.bind("<Enter>", self._sync_tip_show)
+        self.btn_sync_now.bind("<Leave>", self._sync_tip_hide)
+        # цвета активной темы (на старте _pal — «Стандартная Windows»;
+        # apply_theme сразу после build_ui перекрасит кнопку полностью)
+        self._safe_config(self.btn_sync_now,
+                          "bg", self._pal["btn_bg"],
+                          "fg", self._pal["btn_fg"],
+                          "activebackground", self._pal["btn_active"],
+                          "activeforeground", self._pal["btn_fg"],
+                          "disabledforeground", self._pal["menu_disabled"])
 
         self.status = ttk.Label(self.root, text="Готово", anchor="w", padding=(8, 3))
         self.status.pack(side="bottom", fill="x")
@@ -1039,6 +1101,11 @@ class NotesApp:
                                        value=tname, command=self._apply_theme_menu)
         options_menu.add_cascade(label="Тема", menu=theme_menu)
 
+        # меню «Справка» отсутствует — пункт «О программе...» в конце меню «Опции»
+        options_menu.add_separator()
+        options_menu.add_command(label="О программе...",
+                                 command=lambda: show_about(self.root, self._pal))
+
         self.options_btn.config(menu=options_menu)
 
     def apply_sort_mode(self):
@@ -1092,6 +1159,41 @@ class NotesApp:
         self.sort_menu.entryconfig(1, label=mtime)
 
     # ---------- темы оформления (v51) ----------
+
+    # ---------- кнопка синхронизации: подсказка ----------
+
+    def _sync_tip_show(self, _e=None):
+        """Компактная подсказка «Синхронизировать сейчас» под кнопкой
+        при наведении курсора; цвета — активной темы."""
+        self._sync_tip_hide()
+        pal = self._pal
+        c = self.btn_sync_now
+        tip = tk.Toplevel(self.root)
+        tip.wm_overrideredirect(True)  # своя рамка, без заголовка и рамки окна
+        try:
+            tip.iconbitmap(ICON_FILE)
+        except (tk.TclError, OSError):
+            pass
+        tk.Label(tip, text="Синхронизировать сейчас",
+                 bg=pal["win_bg"], fg=pal["win_fg"],
+                 bd=1, relief="solid", highlightthickness=0,
+                 highlightbackground=pal["border"],
+                 highlightcolor=pal["border"],
+                 padx=6, pady=2).pack()
+        tip.update_idletasks()
+        tip.geometry("+{}+{}".format(c.winfo_rootx(),
+                                     c.winfo_rooty() + c.winfo_height() + 4))
+        self._sync_tip = tip
+
+    def _sync_tip_hide(self, _e=None):
+        """Убрать подсказку кнопки синхронизации, если она показана."""
+        tip = getattr(self, "_sync_tip", None)
+        if tip is not None:
+            try:
+                tip.destroy()
+            except tk.TclError:
+                pass
+            self._sync_tip = None
 
     def apply_theme(self, name):
         """Применить тему (v51): ttk-стили, обход tk-виджетов, спецэлементы.
@@ -1192,6 +1294,14 @@ class NotesApp:
                       background=[("active", pal["btn_active"])])
             style.map("TCheckbutton",
                       background=[("active", pal["win_bg"])])
+            # кнопка синхронизации в шапке: bg/fg/active её перекрашивает
+            # общим обходом _walk_retheme (все tk-кнопки), здесь добавляется
+            # только цвет гашеного состояния; открытая подсказка сбрасывается,
+            # чтобы не осталась в старой палитре
+            if getattr(self, "btn_sync_now", None) is not None:
+                self._sync_tip_hide()
+                self._safe_config(self.btn_sync_now,
+                                  "disabledforeground", pal["menu_disabled"])
         except tk.TclError:
             pass
         # v55: рамки поиска/списка/редактора фиксированы — не мигают
@@ -1835,6 +1945,7 @@ class NotesApp:
         self.current_section = new
         self.refresh_sections()
         self.refresh_notes()   # при активном поиске — имя раздела в результатах
+        self._remember_last_opened()  # раздел переименован — обновляем память
         self.save_and_push()
         self.editor.focus_force()
 
@@ -1863,6 +1974,7 @@ class NotesApp:
             self.current_note = None
             self._editor_set("")
             self._refresh_status()
+        self._remember_last_opened()  # открыт первый оставшийся раздел или память сброшена
         self.save_and_push()
         self.editor.focus_force()
 
@@ -1950,33 +2062,73 @@ class NotesApp:
                 (n.get("modified", 0.0), s, n["title"]) for s, n in candidates)[1:]
         return sec_name, title
 
+    def _remember_last_opened(self):
+        """Сохраняет последнюю активную заметку и её раздел в настройки
+        (ключи «last_section»/«last_note» в app_settings.json) — для
+        автовыбора при следующем запуске. Если заметка не открыта,
+        last_note записывается как None — при старте срабатывает
+        откат на первый раздел."""
+        update_settings({"last_section": self.current_section,
+                         "last_note": self.current_note})
+
+    def _last_opened_pick(self):
+        """Пара (раздел, заголовок) из настроек «last_section»/«last_note».
+        Возвращает None, если раздела или заметки уже нет в self.data —
+        вызывающий откатывается на первый раздел (битую ссылку не открываем)."""
+        settings = load_settings()
+        sec_name, title = settings.get("last_section"), settings.get("last_note")
+        if not sec_name or not title:
+            return None
+        sec = self.get_section(sec_name)
+        if not sec or not any(n["title"] == title for n in sec["notes"]):
+            return None
+        return sec_name, title
+
     def _apply_startup(self):
-        """Открывает заметку, выбранную в «Заметка на старте». Выполняется
-        один раз за запуск: после первого обмена с Диском, а если Диск
-        не подключён — сразу после старта (просмотр не зависит от Диска)."""
+        """Открывает заметку при старте. Приоритет: явный режим «Заметка
+        на старте» → последняя открытая заметка («last_section»/
+        «last_note» в настройках) → первый раздел списка со своей первой
+        заметкой (первый запуск или сохранённая пара удалена).
+        Выполняется один раз за запуск: после первого обмена с Диском,
+        а если Диск не подключён — сразу после старта (просмотр не
+        зависит от Диска)."""
         if getattr(self, "_startup_done", True):
             return
         self._startup_done = True
-        pick = self._pick_startup_note()
-        if not pick:
-            return
-        sec_name, title = pick
+        pick = self._pick_startup_note() or self._last_opened_pick()
+        if pick:
+            sec_name, title = pick
+        else:
+            # сохранённой пары нет: первый раздел списка в текущем
+            # режиме сортировки (откроем его первую заметку)
+            secs = self._sorted_sections()
+            if not secs:
+                return
+            sec_name, title = secs[0]["name"], None
         sec = self.get_section(sec_name)
-        if not sec or not any(n["title"] == title for n in sec["notes"]):
+        if not sec:
             return
-        note = next(n for n in sec["notes"] if n["title"] == title)
         self.current_section = sec_name
         self.refresh_notes()
-        idx = next((i for i, n in enumerate(self._sorted_notes(sec))
-                    if n["title"] == title), None)
-        if idx is None:
-            return
-        self.note_list.selection_clear(0, "end")
-        self.note_list.selection_set(idx)
-        self.note_list.see(idx)
-        self.current_note = title
-        self._editor_set(note["text"])
-        self._refresh_status()
+        if title is None:
+            # раздел без сохранённой заметки: открывается первая по сортировке
+            if not self._select_first_note():
+                self._editor_set("")
+                self._refresh_status()
+        else:
+            if not any(n["title"] == title for n in sec["notes"]):
+                return
+            note = next(n for n in sec["notes"] if n["title"] == title)
+            idx = next((i for i, n in enumerate(self._sorted_notes(sec))
+                        if n["title"] == title), None)
+            if idx is None:
+                return
+            self.note_list.selection_clear(0, "end")
+            self.note_list.selection_set(idx)
+            self.note_list.see(idx)
+            self.current_note = title
+            self._editor_set(note["text"])
+            self._refresh_status()
         if self.section_tree.exists(sec_name):
             self.section_tree.selection_set(sec_name)
             self.section_tree.see(sec_name)
@@ -1999,6 +2151,7 @@ class NotesApp:
         note = next((n for n in sec["notes"] if n["title"] == title), None)
         self._editor_set(note["text"] if note else "")
         self._refresh_status()
+        self._remember_last_opened()  # память последней открытой заметки
 
     # ---------- поиск ----------
 
@@ -2079,8 +2232,8 @@ class NotesApp:
         self._edit_recount_job = None
         if self._closing or not self.search_query:
             return
-        title_hits, text_hits = self._search_match_groups()
-        if title_hits + text_hits == self._search_results:
+        sec_hits, title_hits, text_hits = self._search_match_groups()
+        if sec_hits + title_hits + text_hits == self._search_results:
             return  # состав результатов не изменился — список актуален
         self.refresh_notes()
         # вернуть выделение на открытую заметку, если она осталась в результатах
@@ -2192,13 +2345,16 @@ class NotesApp:
         return None
 
     def _fill_search_list(self):
-        """Глобальный поиск по всем разделам: сначала заметки с совпадением
+        """Глобальный поиск по всем разделам: сначала разделы с совпадением
+        в названии (помечены «[Раздел]»), затем заметки с совпадением
         в названии, затем с совпадением в тексте; внутри групп — текущая
         сортировка. В тексте ищем по показываемому виду (ссылки расшифрованы)."""
-        title_hits, text_hits = self._search_match_groups()
-        self._search_results = title_hits + text_hits
+        sec_hits, title_hits, text_hits = self._search_match_groups()
+        self._search_results = sec_hits + title_hits + text_hits
         for sec_name, title in self._search_results:
-            if sec_name == self.current_section:
+            if title == SEARCH_SECTION_TITLE:
+                self.note_list.insert("end", f"📁 [Раздел] {sec_name}")
+            elif sec_name == self.current_section:
                 self.note_list.insert("end", f"📄 {title}")
             else:
                 self.note_list.insert("end", f"📁 {sec_name} / 📄 {title}")
@@ -2212,9 +2368,15 @@ class NotesApp:
             self.note_list.see(idx)
 
     def _search_match_groups(self):
-        """Совпадения поиска: сначала по названиям, затем по текстам.
-        Общий код для показа списка и отложенного пересчёта после правки."""
+        """Совпадения поиска: сначала разделы по названиям, затем заметки
+        по названиям, затем по текстам. Общий код для показа списка и
+        отложенного пересчёта после правки."""
         q = self._search_norm(self.search_query)
+        # поиск подстроки по названиям разделов — регистронезависимый,
+        # через ту же нормализацию, что и для заметок (двойники/регистр)
+        section_hits = [(s["name"], SEARCH_SECTION_TITLE)
+                        for s in self._sorted_sections()
+                        if q in self._search_norm(s["name"])]
         title_hits, text_hits = [], []
         # живой текст редактора важнее сохранённого (v48): правка открытой
         # заметки учитывается до сохранения — счётчик меняется сразу
@@ -2233,7 +2395,7 @@ class NotesApp:
                     body = live_text
                 if q in self._search_norm(body):
                     text_hits.append((sec["name"], note["title"]))
-        return title_hits, text_hits
+        return section_hits, title_hits, text_hits
 
     def _update_search_counter(self):
         """Счётчик найденного живёт в заголовке колонки: «Заметки · 7 из 23»
@@ -2243,12 +2405,19 @@ class NotesApp:
             self.notes_header.config(text="Заметки")
             return
         total = sum(len(s["notes"]) for s in self.data)
-        self.notes_header.config(
-            text=f"Заметки · {len(self._search_results)} из {total}")
+        # считаем только заметки: записи-разделы в счётчике «Заметки» не участвуют
+        found = sum(1 for _, title in self._search_results
+                    if title != SEARCH_SECTION_TITLE)
+        self.notes_header.config(text=f"Заметки · {found} из {total}")
 
     def _open_search_result(self, sec_name, title):
-        """Открывает заметку из результатов поиска: раздел подсвечивается
-        в дереве, список результатов остаётся на экране (поиск не сбрасывается)."""
+        """Открывает результат поиска: заметку или раздел.
+        Заметка: раздел подсвечивается в дереве, список результатов остаётся
+        на экране (поиск не сбрасывается). Раздел: режим поиска завершается,
+        открывается сам раздел."""
+        if title == SEARCH_SECTION_TITLE:
+            self._open_result_section(sec_name)
+            return
         self.current_section = sec_name
         self.current_note = title
         if self.section_tree.exists(sec_name):
@@ -2266,6 +2435,29 @@ class NotesApp:
         # у которой стёрли совпадение, исчезает из списка без смены раздела
         self.refresh_notes()
         self._select_note_in_list(sec_name, title)
+        self._remember_last_opened()  # заметка открыта из поиска — запоминаем пару
+
+    def _open_result_section(self, sec_name):
+        """Открывает раздел из результатов поиска: режим поиска сохраняется —
+        поле поиска и список результатов остаются на экране (точно так же,
+        как при открытии найденной заметки). Раздел выделяется в дереве,
+        его заметки загружаются в редактор: первая по сортировке, если
+        раздел не пуст, иначе редактор очищается."""
+        self.current_section = sec_name
+        self.current_note = None
+        if self.section_tree.exists(sec_name):
+            # current_section уже выставлен — событие выбора дерева
+            # увидит «тот же раздел открыт» и не перезатрёт редактор
+            self.section_tree.selection_set(sec_name)
+            self.section_tree.see(sec_name)
+        sec = self.get_section(sec_name)
+        notes = self._sorted_notes(sec) if sec else []
+        if notes:
+            self.current_note = notes[0]["title"]
+            self._editor_set(notes[0]["text"])
+        else:
+            self._editor_set("")
+        self._refresh_status()
 
     def _select_note_in_list(self, sec_name, title):
         """Выделяет заметку в среднем списке: в обычном режиме — по индексу
@@ -2513,6 +2705,7 @@ class NotesApp:
         self.current_note = title
         self._editor_set("")   # не тянуть текст прошлой заметки
         self._refresh_status()
+        self._remember_last_opened()  # новая заметка открыта — запоминаем пару
         self.editor.focus_force()   # фокус в редактор гарантированно после диалога (v47)
         self._mark_pending()
 
@@ -2557,6 +2750,7 @@ class NotesApp:
         self.refresh_notes()
         self._select_note_in_list(self.current_section, new)
         self._refresh_status()
+        self._remember_last_opened()  # заголовок изменился — обновляем память
         self._mark_pending()
         self.editor.focus_force()
 
@@ -2580,6 +2774,7 @@ class NotesApp:
         if not self._select_first_note():
             self._editor_set("")
             self._refresh_status()
+        self._remember_last_opened()  # открылась новая заметка или пара сброшена
         self._mark_pending()
         self.editor.focus_force()
 

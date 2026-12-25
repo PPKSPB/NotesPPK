@@ -10,6 +10,8 @@
     системного messagebox, Esc — «Отмена», Enter — «Удалить»);
   • show_message — окно с одной кнопкой «ОК» вместо системного messagebox
     (showinfo/showwarning/showerror, v55);
+  • show_about — окно «О программе» (название, описание, версия, дата
+    выпуска, стек, репозиторий; Esc/Enter — закрыть);
   • ask_summary — сводка по обновлению с Яндекс Диска («посмотреть
     конфликты по одному» / «оставить локальные (перезаписать ЯДиск)» /
     «отложить (решить позже)»);
@@ -36,10 +38,13 @@ note_app_v54.py запрещён: приложение импортирует ф
 
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import ttk
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from config import FONT_MONO_DIALOG, FONT_DIALOG_LABEL, UNDO_LIMIT, ICON_FILE
+from config import (FONT_MONO_DIALOG, FONT_DIALOG_LABEL, UNDO_LIMIT,
+                    ICON_FILE, APP_VERSION, APP_RELEASE_DATE,
+                    APP_AUTHOR, APP_SITE, APP_LICENSE)
 from storage import save_token
 
 
@@ -352,6 +357,91 @@ def show_message(root: tk.Misc, pal: Dict[str, str], title: str, message: str,
     win.protocol("WM_DELETE_WINDOW", close)
     retheme_dialog(win, pal)        # v51: диалог красится текущей темой
     center_dialog(root, win)        # v49: по центру главного окна
+    win.grab_set()
+    win.focus_set()
+    win.wait_window()
+    root.focus_set()                # фокус назад в главное окно после диалога
+
+
+# ---------- окно «О программе» ----------
+
+# Шрифты окна «О программе» (по образцу «О программе» из LauncherPPK):
+# крупный полужирный заголовок, обычный текст, подчёркнутая ссылка
+ABOUT_TITLE_FONT = ("Segoe UI", 13, "bold")
+ABOUT_TEXT_FONT = ("Segoe UI", 9)
+ABOUT_LINK_FONT = ("Segoe UI", 9, "underline")
+
+
+def show_about(root: tk.Misc, pal: Dict[str, str]) -> None:
+    """Окно «О программе» (по образцу LauncherPPK): крупный заголовок
+    «NotesPPK v…», дата выпуска, краткое описание, автор, кликабельная
+    ссылка на сайт (подчёркнутая, цвет ссылки активной темы, курсор-ладошка,
+    webbrowser.open) и строка лицензии; кнопка «Закрыть» — справа.
+    Единый стиль с show_message: Toplevel + transient, иконка ICON_FILE,
+    перекраска retheme_dialog, центрирование center_dialog; Enter, Esc
+    и крестик закрывают окно."""
+    win = tk.Toplevel(root)
+    win.title("О программе")
+    win.transient(root)
+    win.resizable(False, False)
+    try:
+        win.iconbitmap(ICON_FILE)   # иконка как у главного окна
+    except (tk.TclError, OSError):
+        pass
+    win.configure(padx=18, pady=14)  # поля как в «О программе» LauncherPPK
+
+    # Заголовок: название и версия крупным полужирным шрифтом
+    tk.Label(win, text=f"NotesPPK {APP_VERSION}", font=ABOUT_TITLE_FONT,
+             anchor="w").pack(fill="x", pady=(0, 4))
+
+    # Дата выпуска (приглушённый цвет — как fg_muted у LauncherPPK)
+    date_lbl = tk.Label(win, text=f"Дата выпуска: {APP_RELEASE_DATE}",
+                        font=ABOUT_TEXT_FONT, anchor="w")
+    date_lbl.pack(fill="x", pady=(0, 10))
+
+    # Краткое описание приложения
+    tk.Label(win, text="Десктопный блокнот-каталогизатор с облачной "
+                       "синхронизацией",
+             font=ABOUT_TEXT_FONT, justify="left", wraplength=380,
+             anchor="w").pack(fill="x", pady=(0, 10))
+
+    # Автор
+    tk.Label(win, text=f"Автор: {APP_AUTHOR}", font=ABOUT_TEXT_FONT,
+             anchor="w").pack(fill="x")
+
+    # Кликабельная ссылка на сайт: подчёркнутая, цветом pal["link"],
+    # курсор-ладошка, по клику — браузер по умолчанию
+    site_lbl = tk.Label(win, text=f"Сайт: {APP_SITE}", font=ABOUT_LINK_FONT,
+                        cursor="hand2", anchor="w")
+    site_lbl.pack(fill="x")
+    site_lbl.bind(
+        "<Button-1>",
+        lambda _event: webbrowser.open(APP_SITE) or "break",
+    )
+
+    # Лицензия
+    tk.Label(win, text=f"Лицензия: {APP_LICENSE}", font=ABOUT_TEXT_FONT,
+             anchor="w").pack(fill="x", pady=(0, 12))
+
+    # Кнопка «Закрыть» — строго самая правая (стандарт LauncherPPK)
+    btn_bar = tk.Frame(win)
+    btn_bar.pack(fill="x")
+
+    def close(_e=None):
+        win.destroy()
+
+    ttk.Button(btn_bar, text="Закрыть", width=11, command=close).pack(
+        side="right")
+
+    win.protocol("WM_DELETE_WINDOW", close)
+    win.bind("<Escape>", close)     # Esc — закрыть
+    win.bind("<Return>", close)     # Enter — закрыть
+    retheme_dialog(win, pal)        # диалог красится активной темой
+    # retheme_dialog ставит win_fg на все Label — цвета даты и ссылки
+    # возвращаются на место после перекраски
+    date_lbl.config(fg=pal.get("hint_fg", pal["win_fg"]))
+    site_lbl.config(fg=pal["link"])
+    center_dialog(root, win)        # по центру главного окна
     win.grab_set()
     win.focus_set()
     win.wait_window()
