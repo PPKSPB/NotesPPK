@@ -393,6 +393,18 @@ from dialogs import (
     show_about,
 )
 
+# v56: интеграция с Windows — системный трей, Single Instance, автозапуск
+# и контроль границ мониторов (win_integration.py; ctypes/winreg, только
+# стандартная библиотека). Модуль не читает пользовательские JSON-файлы.
+from win_integration import (
+    SystemTrayIcon, clamp_window_to_monitors,
+    is_windows_autostart_enabled, set_windows_autostart,
+    acquire_single_instance, single_instance_enabled,
+    signal_existing_instance, create_activate_event,
+    release_single_instance, close_activate_event,
+    start_activation_watcher,
+)
+
 migrate_old_file()
 
 
@@ -610,8 +622,12 @@ class NotesApp:
             except tk.TclError:
                 pass
 
-    def __init__(self, root):
+    def __init__(self, root, instance_mutex=None, activate_event=None):
         self.root = root
+        # v56: ресурсы Single Instance (win_integration.py): хэндл мьютекса
+        # и хэндл события активации (None — когда контроль отключён)
+        self._instance_mutex = instance_mutex
+        self._activate_event = activate_event
         self.root.title("NotesPPK")
         self.root.geometry(WINDOW_GEOMETRY)
 
@@ -634,6 +650,16 @@ class NotesApp:
         self.startup_mode = settings.get("startup", "none")
         if self.startup_mode not in ("none", "oldest", "newest", "popular"):
             self.startup_mode = "none"
+        # v56: настройки Windows (win_integration.py): сворачивание в трей,
+        # положение окна и автозапуск. «Запускать с Windows» читаем из
+        # реестра (он источник истины); «Запоминать положение окна» включено
+        # по умолчанию — память позиции встроена в приложение с v29.
+        self.minimize_to_tray = bool(settings.get("minimize_to_tray", False))
+        self.remember_window_pos = bool(settings.get("remember_window_pos", True))
+        self.start_with_windows = is_windows_autostart_enabled()
+        # свёрнутый запуск возможен только вместе с автозапуском
+        self.start_minimized = (bool(settings.get("start_minimized", False))
+                                and self.start_with_windows)
         # память окна: ширина колонок, размер/положение окна, развёрнутое состояние
         col_w = settings.get("col_w", WIN_COL_W_DEFAULT)
         self.win_col_w = (col_w if isinstance(col_w, int)
@@ -645,7 +671,9 @@ class NotesApp:
         self.root.minsize(self.win_col_w * 2 + MIN_WINDOW_EXTRA_WIDTH,
                           MIN_WINDOW_HEIGHT)
         geo = settings.get("geometry")
-        if isinstance(geo, str):
+        # v56: геометрия восстанавливается только при включённом
+        # «Запоминать положение окна» (иначе — стартовая WINDOW_GEOMETRY)
+        if isinstance(geo, str) and self.remember_window_pos:
             self._apply_geometry(geo)
         if settings.get("zoomed"):
             try:
@@ -708,6 +736,25 @@ class NotesApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         # Windows присылает WM_SAVE_YOURSELF при выключении ПК/выходе из сеанса
         self.root.protocol("WM_SAVE_YOURSELF", self._on_shutdown)
+        # v56: сворачивание в трей при нажатии стандартной кнопки
+        # сворачивания (когда включено «Сворачивать и закрывать в трей»)
+        self.root.bind("<Unmap>", self._on_unmap)
+        # v56: иконка системного трея (win_integration.py). Коллбэки
+        # вызываются из потока трея — перенаправляем в главный цикл
+        # Tkinter через root.after(0, ...).
+        self._init_tray()
+        # v56: фоновый поток ожидания события активации от второй копии —
+        # выводит окно на передний план
+        self._start_activation_watcher()
+        # v56: запуск свёрнутым — аргумент --minimized (автозапуск) либо
+        # опция «Запускать свёрнутым». При включённом «Сворачивать в трей»
+        # стартуем сразу в трей, иначе сворачиваемся в панель задач.
+        if "--minimized" in sys.argv[1:] or self.start_minimized:
+            if self.minimize_to_tray:
+                self.root.withdraw()
+                self.tray.show()
+            else:
+                self.root.iconify()
         self.root.after(100, self._process_queue)
 
         token = read_token()
@@ -964,19 +1011,23 @@ class NotesApp:
         self.root.bind("<Control-KeyPress>", self._root_ctrl_key)
 
     def _apply_geometry(self, geo):
-        """Применяет сохранённую геометрию окна. Если окно ушло за пределы
-        экрана (например, отключили второй монитор) — восстанавливаем только
-        размер, без позиции."""
+        """Применяет сохранённую геометрию окна. v56: позиция прижимается
+        к рабочей области всех подключённых мониторов
+        (clamp_window_to_monitors, win_integration.py) — окно не уйдёт за
+        экран при смене конфигурации мониторов. Только размер
+        восстанавливается, если в сохранённой строке нет координат."""
         m = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geo)
         try:
             if m:
                 w, h, x, y = int(m.group(1)), int(m.group(2)), \
                              int(m.group(3)), int(m.group(4))
-                sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-                # окно должно быть хотя бы частично видимым
-                if x < -w + 60 or x >= sw - 60 or y < -h + 60 or y >= sh - 60:
-                    geo = f"{w}x{h}"
-            self.root.geometry(geo)
+                pos = clamp_window_to_monitors(x, y, w, h)
+                if pos is not None:
+                    self.root.geometry(f"{w}x{h}+{pos[0]}+{pos[1]}")
+                else:
+                    self.root.geometry(f"{w}x{h}")
+            else:
+                self.root.geometry(geo)
         except tk.TclError:
             pass
 
@@ -1049,16 +1100,25 @@ class NotesApp:
 
     def save_window_state(self):
         """Запоминает размер/положение окна, развёрнутое состояние и ширину
-        колонок списков — точечным обновлением настроек."""
+        колонок списков — точечным обновлением настроек. v56: геометрия
+        сохраняется только при включённом «Запоминать положение окна» и
+        только для видимого окна в нормальном состоянии (у свёрнутого и
+        скрытого окна winfo_x/winfo_y возвращают служебные значения)."""
         try:
             state = self.root.state()
         except tk.TclError:
             state = "normal"
-        update_settings({
-            "geometry": self.root.winfo_geometry(),
+        patch = {
             "zoomed": state == "zoomed",
             "col_w": self.win_col_w,
-        })
+        }
+        if self.remember_window_pos:
+            try:
+                if state == "normal":
+                    patch["geometry"] = self.root.winfo_geometry()
+            except tk.TclError:
+                pass
+        update_settings(patch)
 
     def build_sync_menu(self):
         options_menu = tk.Menu(self.options_btn, tearoff=0)
@@ -1100,6 +1160,36 @@ class NotesApp:
             theme_menu.add_radiobutton(label=tlabel, variable=self.theme_var,
                                        value=tname, command=self._apply_theme_menu)
         options_menu.add_cascade(label="Тема", menu=theme_menu)
+
+        # v56: подменю «Windows» — трей, положение окна и автозапуск
+        # (win_integration.py). Состояния чекбоксов сохраняются в
+        # app_settings.json через update_settings() (storage.py).
+        self.minimize_to_tray_var = tk.BooleanVar(value=self.minimize_to_tray)
+        self.remember_window_pos_var = tk.BooleanVar(value=self.remember_window_pos)
+        self.start_with_windows_var = tk.BooleanVar(value=self.start_with_windows)
+        self.start_minimized_var = tk.BooleanVar(value=self.start_minimized)
+        windows_menu = tk.Menu(options_menu, tearoff=0)
+        windows_menu.add_checkbutton(label="Сворачивать и закрывать в трей",
+                                     variable=self.minimize_to_tray_var,
+                                     command=self._on_toggle_minimize_to_tray)
+        windows_menu.add_checkbutton(label="Запоминать положение окна",
+                                     variable=self.remember_window_pos_var,
+                                     command=self._on_toggle_remember_window_pos)
+        windows_menu.add_separator()
+        windows_menu.add_checkbutton(label="Запускать с Windows",
+                                     variable=self.start_with_windows_var,
+                                     command=self._on_toggle_start_with_windows)
+        windows_menu.add_checkbutton(label="Запускать свёрнутым",
+                                     variable=self.start_minimized_var,
+                                     command=self._on_toggle_start_minimized)
+        # пункт «Запускать свёрнутым» всегда активен: state="disabled" в
+        # нативном tk.Menu Windows система рисует с белым 3D-тиснением,
+        # и в «Ночной» теме текст выглядит размытым. Взаимосвязь с
+        # автозапуском обеспечивают обработчики: при включении свёрнутого
+        # запуска без автозапуска автозапуск включается автоматически,
+        # при отключении автозапуска галочка свёрнутого запуска снимается.
+        options_menu.add_cascade(label="Windows", menu=windows_menu)
+        self.windows_menu = windows_menu
 
         # меню «Справка» отсутствует — пункт «О программе...» в конце меню «Опции»
         options_menu.add_separator()
@@ -1144,6 +1234,166 @@ class NotesApp:
         запуска — текущее открытие не меняется."""
         self.startup_mode = self.startup_var.get()
         update_settings({"startup": self.startup_mode})
+
+    # ---------- Windows: трей, позиция, автозапуск (v56) ----------
+
+    def _init_tray(self):
+        """Создаёт иконку системного трея (win_integration.py). Коллбэки
+        вызываются из Win32-потока трея — перенаправляем их в главный
+        цикл Tkinter через root.after(0, ...): «Открыть NotesPPK»
+        восстанавливает окно, «Синхронизировать с Яндекс.Диском» запускает
+        start_sync, «Выход» полностью закрывает программу (_quit_app —
+        в обход проверки сворачивания в трей). Иконка создаётся сразу,
+        но в трее показывается только при сворачивании."""
+        self.tray = SystemTrayIcon(
+            on_restore=lambda: self.root.after(0, self._tray_restore),
+            on_sync=lambda: self.root.after(0, self.start_sync),
+            on_exit=lambda: self.root.after(0, self._quit_app),
+            icon_path=ICON_FILE,
+        )
+
+    def _start_activation_watcher(self):
+        """Запускает фоновый поток ожидания события активации
+        (win_integration.py): сигнал от второй копии выводит окно на
+        передний план. Когда контроль Single Instance отключён
+        (хэндла события нет) — ничего не делает."""
+        self._activation_watcher = start_activation_watcher(
+            self._activate_event,
+            lambda: self.root.after(0, self._bring_to_front),
+        )
+
+    def _bring_to_front(self):
+        """Выводит окно на передний план по сигналу активации от второй
+        копии (вызывается в главном потоке Tkinter): восстанавливает его,
+        если свёрнуто/скрыто; кратковременный TOPMOST гарантирует, что
+        Windows покажет окно пользователю."""
+        try:
+            state = self.root.state()
+        except tk.TclError:
+            return
+        if state in ("iconic", "withdrawn"):
+            self._tray_restore()
+        else:
+            self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.after(50, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
+    def _tray_restore(self):
+        """Восстановление окна из трея (вызывается в главном потоке
+        Tkinter): показать окно, поднять на передний план и убрать
+        иконку трея, чтобы не дублировать окно на панели задач."""
+        self.root.deiconify()
+        self.root.state("normal")
+        self.root.lift()
+        self.root.focus_force()
+        self.tray.hide()
+
+    def _hide_to_tray(self):
+        """Скрыть окно в трей (win_integration.py): сохранить положение
+        окна, скрыть окно и показать иконку трея."""
+        self.save_window_state()
+        try:
+            self.root.withdraw()
+        except tk.TclError:
+            return
+        self.tray.show()
+
+    def _on_unmap(self, _event=None):
+        """v56: сворачивание в трей при нажатии стандартной кнопки
+        сворачивания (когда включено «Сворачивать и закрывать в трей»).
+        При скрытии через _hide_to_tray состояние уже не iconic —
+        обработчик повторно не срабатывает."""
+        if not self.minimize_to_tray:
+            return
+        try:
+            if self.root.state() != "iconic":
+                return
+        except tk.TclError:
+            return
+        self._hide_to_tray()
+
+    def _final_destroy(self):
+        """Финальный выход из программы (v56): гарантированное
+        уничтожение иконки трея (win_integration.py) и закрытие главного
+        окна. Коллбэки трея ещё могут обратиться к root.after из своего
+        потока — после destroy() они безопасно падают, а win_integration
+        гасит исключение."""
+        try:
+            tray = getattr(self, "tray", None)
+            if tray is not None:
+                tray.destroy()
+        except Exception:
+            pass
+        self.root.destroy()
+
+    def _on_toggle_minimize_to_tray(self):
+        """Переключение «Сворачивать и закрывать в трей» (v56)."""
+        self.minimize_to_tray = bool(self.minimize_to_tray_var.get())
+        update_settings({"minimize_to_tray": self.minimize_to_tray})
+
+    def _on_toggle_remember_window_pos(self):
+        """Переключение «Запоминать положение окна» (v56): при включении
+        сразу сохраняет текущие координаты окна."""
+        enabled = bool(self.remember_window_pos_var.get())
+        self.remember_window_pos = enabled
+        if enabled:
+            try:
+                if self.root.state() == "normal":
+                    update_settings({"remember_window_pos": True,
+                                     "geometry": self.root.winfo_geometry()})
+                    return
+            except tk.TclError:
+                pass
+        update_settings({"remember_window_pos": enabled})
+
+    def _on_toggle_start_with_windows(self):
+        """Переключение «Запускать с Windows» (v56): запись в реестр
+        (set_windows_autostart) и app_settings.json, откат чекбокса при
+        ошибке. Отключение автозапуска снимает галочку «Запускать
+        свёрнутым»; сам пункт при этом остаётся активным (state="disabled"
+        в нативном tk.Menu Windows рисует текст с белым 3D-тиснением)."""
+        enabled = bool(self.start_with_windows_var.get())
+        minimized = bool(self.start_minimized_var.get()) if enabled else False
+        ok, err = set_windows_autostart(enabled, minimized)
+        if not ok:
+            # откат чекбокса: реестр не изменялся
+            self.start_with_windows_var.set(not enabled)
+            show_message(self.root, self._pal, "Автозапуск",
+                         err or "Не удалось записать автозапуск в реестр.")
+            return
+        self.start_with_windows = enabled
+        if not enabled:
+            # свёрнутый запуск возможен только вместе с автозапуском:
+            # просто снимаем галочку, не блокируя сам пункт
+            self.start_minimized_var.set(False)
+            self.start_minimized = False
+        update_settings({"start_with_windows": enabled,
+                         "start_minimized": self.start_minimized})
+
+    def _on_toggle_start_minimized(self):
+        """Переключение «Запускать свёрнутым» (v56): обновляет аргумент
+        « --minimized» в значении автозапуска реестра, откат при ошибке.
+        Свёрнутый запуск возможен только вместе с автозапуском: если
+        пользователь включил галочку при выключенном «Запускать с
+        Windows» — автозапуск включаем автоматически (set_windows_autostart
+        запишет и значение автозапуска, и аргумент --minimized); когда
+        автозапуск уже включён — просто обновляем реестр."""
+        minimized = bool(self.start_minimized_var.get())
+        autostart = self.start_with_windows or minimized
+        ok, err = set_windows_autostart(autostart, minimized)
+        if not ok:
+            self.start_minimized_var.set(not minimized)
+            show_message(self.root, self._pal, "Автозапуск",
+                         err or "Не удалось записать автозапуск в реестр.")
+            return
+        self.start_minimized = minimized
+        if autostart and not self.start_with_windows:
+            # автозапуск включён автоматически вместе со свёрнутым запуском
+            self.start_with_windows = True
+            self.start_with_windows_var.set(True)
+        update_settings({"start_minimized": minimized,
+                         "start_with_windows": self.start_with_windows})
 
     def _update_sort_labels(self):
         """Показывает в меню текущее направление сортировки."""
@@ -3632,6 +3882,21 @@ class NotesApp:
     def on_close(self):
         if getattr(self, "_closing", False):   # повторный клик по крестику во время выгрузки
             return
+        # v56: «Сворачивать и закрывать в трей» — крестик прячет окно
+        # в трей вместо полного выхода (win_integration.py)
+        if self.minimize_to_tray:
+            self._hide_to_tray()
+            return
+        self._quit_app()
+
+    def _quit_app(self):
+        """Полный выход из программы (v56): вызывается крестиком (когда
+        сворачивание в трей выключено) и пунктом «Выход» трея — в обход
+        проверки сворачивания. Сохраняет состояние, записывает данные,
+        при необходимости делает быструю выгрузку и завершает работу
+        через _final_destroy (иконка трея гарантированно уничтожается)."""
+        if getattr(self, "_closing", False):
+            return
         if self._push_job is not None:
             self.root.after_cancel(self._push_job)
             self._push_job = None
@@ -3652,7 +3917,7 @@ class NotesApp:
                          "Не удалось записать notes_data.json — правки этого сеанса не сохранятся на диске.")
         token = read_token()
         if not token or not self._pending:
-            self.root.destroy()                # выгружать нечего — закрываемся сразу
+            self._final_destroy()              # выгружать нечего — закрываемся сразу (иконка трея уничтожается, v56)
             return
         # есть несохранённые изменения: честный баннер ДО начала блокирующей выгрузки
         self._set_editing(False)               # редактор сереет, как при обычной синхронизации
@@ -3671,7 +3936,7 @@ class NotesApp:
             self._set_banner("На ЯДиске есть чужие правки — не затираю их; "
                              "конфликт разрешится при следующем запуске", "yellow")
             self.root.update()
-            self.root.after(2500, self.root.destroy)   # время прочитать пояснение
+            self.root.after(2500, self._final_destroy)   # время прочитать пояснение (иконка трея уничтожится, v56)
             return
         try:
             # №5: таймаут закрытия — параметр вызова, а не правка глобала:
@@ -3685,12 +3950,12 @@ class NotesApp:
             self._pending = False
             self._set_banner("✔ Синхронизировано", "green")
             self.root.update()
-            self.root.after(1000, self.root.destroy)   # секунда на прочитать — и закрылись
+            self.root.after(1000, self._final_destroy)   # секунда на прочитать — и закрылись (иконка трея уничтожится, v56)
         else:
             self._set_banner("Не удалось выгрузить — заметки сохранены локально "
                              "и досинхронизируются при следующем запуске", "red")
             self.root.update()
-            self.root.after(2500, self.root.destroy)   # время прочитать пояснение
+            self.root.after(2500, self._final_destroy)   # время прочитать пояснение (иконка трея уничтожится, v56)
 
     def _on_shutdown(self):
         """Выключение ПК/завершение сеанса Windows: сохранить и, если есть
@@ -3725,11 +3990,30 @@ class NotesApp:
 
 
 if __name__ == "__main__":
+    # v56: защита от второго экземпляра (win_integration.py): если
+    # программа уже запущена — сигнализируем ей именованным событием
+    # активации и тихо завершаемся, не создавая окна. Контроль
+    # отключается флагом --no-single-instance (тестирование двух копий
+    # из разных папок).
+    _si_enabled = single_instance_enabled()
+    _primary, _instance_mutex = acquire_single_instance(enabled=_si_enabled)
+    if not _primary:
+        signal_existing_instance()
+        sys.exit(0)
+    # событие активации для работающего экземпляра (создаётся только
+    # когда контроль единственного экземпляра включён)
+    _activate_event = create_activate_event() if _si_enabled else None
     set_windows_taskbar_identity()
     root = tk.Tk()
     try:
         ttk.Style().theme_use("clam")  # единый движок ttk для всех тем
     except tk.TclError:
         pass
-    NotesApp(root)
-    root.mainloop()
+    try:
+        NotesApp(root, instance_mutex=_instance_mutex,
+                 activate_event=_activate_event)
+        root.mainloop()
+    finally:
+        # гарантированное освобождение ресурсов Single Instance при выходе
+        release_single_instance(_instance_mutex)
+        close_activate_event(_activate_event)
