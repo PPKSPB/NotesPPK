@@ -4,17 +4,40 @@
 Что строим и что не строим — в SPEC.md. Полная история версий —
 в CHANGELOG.md.
 
-Обновлён: 26.12.2026 — v56 закрыта: надёжность синхронизации
-(этап А), UX-улучшения (этап Б) и интеграция с Windows через
-win_integration.py (этап В). Полная история версий v06–v56 —
+Обновлён: 27.12.2026 — v57 закрыта: безопасность и дистрибуция —
+перенос рабочих данных в %LOCALAPPDATA%\NotesPPK с безопасной
+миграцией, шифрование OAuth-токена Яндекс Диска через Windows DPAPI,
+мастер первого запуска. Полная история версий v06–v57 —
 в CHANGELOG.md.
 
 ## Статус
 
-- **Текущая версия: v56 (закрыта).** Модульная структура из 6 модулей:
+- **Текущая версия: v57 (закрыта, дата релиза 27.12.2026).**
+  Модульная структура из 6 модулей:
   config.py, storage.py, sync.py, dialogs.py, win_integration.py,
-  note_app_v56.py (точка входа); APP_VERSION = «v56» в config.py;
-  точка входа сборки NotesPPK.spec обновлена.
+  note_app_v57.py (точка входа); APP_VERSION = «v57» в config.py.
+- **Рабочие данные (v57):** notes_data.json, app_settings.json,
+  notes_sync.json, yd_token.json, snapshots/ и резервные копии
+  .bak/.bak2/.bak3 хранятся в %LOCALAPPDATA%\NotesPPK; портативный
+  режим сохраняется флагом portable.flag рядом с приложением (данные
+  остаются в каталоге приложения). Однократная безопасная миграция
+  существующих пользовательских файлов из каталога приложения в
+  %LOCALAPPDATA%\NotesPPK (storage.migrate_user_data_to_appdata():
+  маркер .migrated_from_base, исходники не удаляются);
+  ensure_data_dir() гарантирует создание каталога перед любой записью.
+- **Поддержка PyInstaller (v57):** пути через get_base_dir() /
+  get_resource_dir() в config.py — при sys.frozen данные и exe рядом,
+  ресурсы при sys._MEIPASS из бандла; константы BASE_DIR / DATA_DIR /
+  IS_PORTABLE.
+- **Шифрование токена (v57):** yd_token.json шифруется Windows DPAPI
+  (CryptProtectData / CryptUnprotectData через ctypes crypt32.dll,
+  формат файла «DPAPI1:» + base64); открытый токен v56 мигрируется
+  в шифртекст автоматически при первом чтении; запись — атомарная
+  (.tmp с PID + fsync + os.replace).
+- **Мастер первого запуска (v57):** dialogs.first_run_wizard() —
+  при чистом старте без токена и базы; показывает объяснение схемы
+  хранения и предложение подключить Яндекс Диск; показывается один
+  раз (флаг first_run_shown в настройках).
 - **Надёжность синхронизации (v56, этап А):** атомарная запись
   notes_sync.json через .tmp с PID + fsync + os.replace; PID во
   временных файлах notes_data.json и скачивания; замороженный снимок
@@ -46,8 +69,8 @@ win_integration.py (этап В). Полная история версий v06�
   бэкофф на HTTP 429; автоскачивание базы при пустой локальной базе;
   умные автоскроллбары; выравнивание рамок и отступов.
 - **Тесты пройдены:** CheckList_v55.txt — на двух папках, все пункты
-  «ок». Компиляция всех 5 модулей — «ок» (py_compile).
-- Полная хронология версий v06–v55 — в **CHANGELOG.md**.
+  «ок». Компиляция всех 6 модулей — «ок» (py_compile).
+- Полная хронология версий v06–v57 — в **CHANGELOG.md**.
 
 ## Стек и правила
 
@@ -59,13 +82,15 @@ win_integration.py (этап В). Полная история версий v06�
   NotesPPK.exe). Названия разделов и заметок внутри базы не
   затрагиваются — это данные. Русский язык в комментариях и
   интерфейсе остаётся.
-- Файлы рядом с программой:
+- Файлы данных (с v57 — в %LOCALAPPDATA%\NotesPPK; в портативном
+  режиме с portable.flag — рядом с программой):
   - `notes_data.json` — база (+ резервные копии `.bak`/`.bak2`/`.bak3`,
-    атомарная запись через `.tmp`);
+    атомарная запись через `.tmp`, суточные снимки `snapshots/`);
   - `app_settings.json` — настройки;
   - `notes_sync.json` — служебное состояние синхронизации (в том числе
     notes_baseline, sections_baseline, remote_etag);
-  - `yd_token.json` — OAuth-токен Яндекс Диска.
+  - `yd_token.json` — OAuth-токен Яндекс Диска (шифруется Windows DPAPI,
+    формат «DPAPI1:» + base64).
 - На ЯДиске: `/NotesPPK/notes_data.json`.
 - Все сетевые вызовы — в фоновом потоке, интерфейс обновляется через
   очередь событий; таймаут любого запроса 10 с (REQUEST_TIMEOUT).
@@ -87,11 +112,19 @@ win_integration.py (этап В). Полная история версий v06�
   REQUEST_TIMEOUT); размеры окна и колонок; шрифты; лимиты; таймеры
   (IDLE_PUSH_MS = 10 с, IMMEDIATE_PUSH_MS = 300 мс, авто-повтор,
   дебаунс поиска); словарь THEMES (три темы оформления).
+  v57: хелперы get_base_dir() / get_resource_dir() (перенос из
+  LauncherPPK: sys.frozen — данные рядом с NotesPPK.exe, sys._MEIPASS
+  — ресурсы в бандле) и константы BASE_DIR / DATA_DIR / IS_PORTABLE
+  (портативный режим через portable.flag).
 - **Уровень L1 — `storage.py`.** Вся файловая и JSON-логика: чтение/
   запись всех локальных JSON; атомарная запись через .tmp + fsync;
   кольцо резервных копий; суточные снапшоты в snapshots/ (7 дней);
   чтение с восстановлением из копий; миграция и валидация базы.
-  Импорт tkinter/urllib ЗАПРЕЩЁН.
+  v57: ensure_data_dir() перед любой записью; однократная миграция
+  файлов из BASE_DIR в DATA_DIR (migrate_user_data_to_appdata(),
+  маркер .migrated_from_base); шифрование yd_token.json через Windows
+  DPAPI (dpapi_protect / dpapi_unprotect, префикс «DPAPI1:»,
+  авто-миграция открытого токена v56). Импорт tkinter/urllib ЗАПРЕЩЁН.
 - **Уровень L1/L2 — `sync.py`.** REST API Яндекс.Диска (urllib):
   проверка связи, загрузка/выгрузка, метаданные; трёхстороннее
   слияние plan_merge / _merge_apply (по notes_baseline, sections_
@@ -100,7 +133,8 @@ win_integration.py (этап В). Полная история версий v06�
   бэкофф на 429. Импорт tkinter ЗАПРЕЩЁН.
 - **Уровень UI — `dialogs.py`.** Собственные модальные диалоги на
   Toplevel: ask_name, ask_delete, ask_summary, ask_conflict,
-  ask_delete_conflict, connect_dialog, а также show_message /
+  ask_delete_conflict, connect_dialog, first_run_wizard (мастер
+  первого запуска, v57), а также show_message /
   ask_confirm (перекрасываемые замены системных messagebox),
   помощники центрирования (center_dialog), перекраски темой THEMES
   (retheme_dialog) и горячих клавиш (entry_ctrl_key — Ctrl+клавиша
@@ -114,8 +148,9 @@ win_integration.py (этап В). Полная история версий v06�
   --no-single-instance для отключения), автозапуск через реестр
   (HKCU\...\Run, поддержка pythonw.exe и sys.frozen),
   clamp_window_to_monitors(). Стек: stdlib + ctypes + winreg.
-- **Уровень UI — `note_app_v56.py`** (точка входа). Основной интерфейс
-  (Tkinter): редактор, поиск, темы, очередь событий; синхронизация —
+- **Уровень UI — `note_app_v57.py`** (точка входа). Основной интерфейс
+  (Tkinter): редактор, поиск, темы, очередь событий, мастер первого
+  запуска при чистом старте; синхронизация —
   в sync.py, диалоги — в dialogs.py, интеграция с Windows —
   в win_integration.py.
 
@@ -198,13 +233,13 @@ win_integration.py (этап В). Полная история версий v06�
 ## История версий
 
 Краткое резюме текущего состояния — в разделе «Статус» выше.
-**Полная хронологическая история версий v06–v56 (включая все правки
-v56) — в файле [CHANGELOG.md](CHANGELOG.md).** Новым версиям
+**Полная хронологическая история версий v06–v57 (включая все правки
+v57) — в файле [CHANGELOG.md](CHANGELOG.md).** Новым версиям
 запись вносится сразу после прохождения чек-листа ручной проверки.
 
 ## План развития (утверждённая дорожная карта v56–v60, зафиксирована 23.12.2026)
 
-v55 и v56 закрыты; следующие версии:
+v55–v57 закрыты; следующие версии:
 
 1. **v56 — закрыта 26.12.2026** (надёжность синхронизации, UX и
    интеграция с Windows — подробности в CHANGELOG.md и «Статус» выше).
@@ -231,15 +266,19 @@ v55 и v56 закрыты; следующие версии:
       свёрнутым) с сохранением в `app_settings.json`. Темизированные
       диалоги `show_message` и `ask_confirm` в NotesPPK уже реализованы
       в `dialogs.py` в v55.
-2. **v57 — безопасность и дистрибуция.** Перенос рабочих данных в
-   %LOCALAPPDATA%\NotesPPK (портативный режим сохраняется через
-   portable.flag в папке проекта); шифрование yd_token.json через
-   Windows DPAPI; мастер первого запуска для настройки токена
-   (минимум ручных действий); использование проверенных в LauncherPPK
-   хелперов `get_base_dir()` / `get_resource_dir()` для режима
-   `sys.frozen`.
-3. **v58 — локализация (`localization.py` из LauncherPPK).** Перенос
-   готового модуля `localization.py` из `E:\LauncherPPK`
+2. **v57 — закрыта 27.12.2026** (безопасность и дистрибуция).
+   Что сделано: перенос рабочих данных в %LOCALAPPDATA%\NotesPPK
+   (портативный режим сохраняется через portable.flag в папке
+   проекта); однократная безопасная миграция существующих файлов из
+   каталога приложения с маркером .migrated_from_base (исходники не
+   удаляются); шифрование yd_token.json через Windows DPAPI с
+   авто-миграцией открытого токена v56 при первом чтении; мастер
+   первого запуска first_run_wizard при чистом старте без токена и
+   базы; хелперы get_base_dir() / get_resource_dir() для режима
+   sys.frozen / PyInstaller. Подробности — в CHANGELOG.md и
+   «Статус» выше.
+3. **v58 — локализация (`localization.py` из LauncherPPK). Следующая
+   версия.** Перенос готового модуля `localization.py` из `E:\LauncherPPK`
    (`LocalizationManager`, автоопределение языка ОС через
    `GetUserDefaultUILanguage`, генерация и автообновление
    `localization.json` со служебным блоком `"_help"`, резервная копия

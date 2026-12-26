@@ -693,3 +693,50 @@ def connect_dialog(root: tk.Misc, pal: Dict[str, str],
     dlg.bind("<Return>", lambda e: ok())
     dlg.bind("<Escape>", lambda e: dlg.destroy())  # v51: Esc — закрыть без подключения
     retheme_dialog(dlg, pal)
+
+
+def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
+                     on_connect: Callable[[], None]) -> None:
+    """Мастер первого запуска (v57, шаг 3): показывается при чистом старте —
+    нет ни базы заметок, ни токена Яндекс Диска. Кратко объясняет, как всё
+    устроено (локальное хранение + синхронизация с папкой /NotesPPK), и
+    предлагает подключить аккаунт; «Позже» / Esc / крестик — закрыть без
+    подключения (приложение работает как раньше, баннер «Диск не подключён»).
+    При нажатии «Подключить Яндекс Диск…» окно закрывается и вызывается
+    on_connect (в приложении это открывает обычный диалог ввода токена)."""
+    dlg = tk.Toplevel(root)
+    dlg.title("Добро пожаловать в NotesPPK")
+    dlg.transient(root)
+    dlg.grab_set()
+    dlg.resizable(False, False)
+    try:
+        dlg.iconbitmap(ICON_FILE)
+    except tk.TclError:
+        pass
+    dlg.geometry("520x250")
+    center_dialog(root, dlg, 520, 250)
+
+    ttk.Label(
+        dlg,
+        text=("Добро пожаловать в NotesPPK!\n\n"
+              "Заметки хранятся локально на вашем компьютере и автоматически "
+              "синхронизируются с Яндекс Диском (папка /NotesPPK).\n\n"
+              "• Если у вас уже есть заметки в облаке, подключите аккаунт — "
+              "они загрузятся автоматически.\n"
+              "• Если вы запускаете программу впервые, подключение Яндекс "
+              "Диска создаст базу и разблокирует редактирование."),
+        wraplength=480, justify="left", font=FONT_DIALOG_LABEL,
+    ).pack(anchor="w", padx=14, pady=(14, 10))
+
+    # нижняя панель кнопок справа: действие слева, отмена справа (стандарт Windows)
+    btn_bar = ttk.Frame(dlg)
+    btn_bar.pack(side="bottom", fill="x", padx=14, pady=10)
+    ttk.Button(btn_bar, text="Позже",
+               command=lambda: dlg.destroy()).pack(side="right")
+    ttk.Button(btn_bar, text="Подключить Яндекс Диск…",
+               command=lambda: (dlg.destroy(), on_connect())).pack(
+        side="right", padx=(0, 8))
+
+    dlg.bind("<Return>", lambda e: (dlg.destroy(), on_connect()))
+    dlg.bind("<Escape>", lambda e: dlg.destroy())  # v51-стиль: Esc — отложить
+    retheme_dialog(dlg, pal)

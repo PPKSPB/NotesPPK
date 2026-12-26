@@ -40,7 +40,7 @@ from typing import Any, Callable, Optional, Tuple
 APP_NAME = "NotesPPK"
 
 # Имя главного скрипта, запускаемого из автозагрузки (лежит рядом с модулем)
-MAIN_SCRIPT_NAME = "note_app_v56.py"
+MAIN_SCRIPT_NAME = "note_app_v57.py"
 
 # Флаг командной строки: отключает контроль единственного экземпляра
 # (тестирование запуска двух копий из разных папок)
@@ -64,7 +64,7 @@ AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def _get_main_script_path() -> str:
-    """Возвращает путь к note_app_v56.py, расположенному рядом с win_integration.py."""
+    """Возвращает путь к note_app_v57.py, расположенному рядом с win_integration.py."""
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), MAIN_SCRIPT_NAME)
 
 

@@ -14,8 +14,8 @@ import sys
 
 # ---------- версия приложения ----------
 
-APP_VERSION = "v56"
-APP_RELEASE_DATE = "26.12.2026"
+APP_VERSION = "v57"
+APP_RELEASE_DATE = "27.12.2026"
 
 # Данные для окна «О программе» (единый источник — этот файл)
 APP_AUTHOR = "Peter Porai-Koshits"
@@ -24,14 +24,67 @@ APP_LICENSE = "MIT"
 
 # ---------- пути к файлам и каталогам ----------
 
-# Каталог, рядом с которым лежат данные ( exe/скрипт; учитывает one-file бандл)
-_BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
+# v57: хелперы каталогов (перенесены из LauncherPPK core_v18.py).
+# Директории на диске при импорте НЕ создаются — модуль остаётся чистым L0.
 
-DATA_FILE = os.path.join(_BASE_DIR, "notes_data.json")
-OLD_DATA_FILE = os.path.join(_BASE_DIR, "заметки_data.json")  # старое имя (миграция)
-TOKEN_FILE = os.path.join(_BASE_DIR, "yd_token.json")
-SYNC_FILE = os.path.join(_BASE_DIR, "notes_sync.json")
-SETTINGS_FILE = os.path.join(_BASE_DIR, "app_settings.json")
+
+def get_base_dir() -> str:
+    """
+    Возвращает каталог расположения исполняемого скрипта или EXE.
+
+    Для EXE-сборки (sys.frozen) — каталог рядом с NotesPPK.exe
+    (os.path.realpath(sys.executable)), чтобы данные и резервные копии
+    создавались строго рядом с исполняемым файлом, а не во временной
+    папке _MEIPASS.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.realpath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def get_resource_dir() -> str:
+    """
+    Возвращает каталог встроенных ресурсов.
+
+    При сборке PyInstaller --onefile ресурсы (totoro.ico) распаковываются
+    во временный каталог sys._MEIPASS; при запуске из исходников
+    возвращается каталог приложения (get_base_dir()).
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return meipass
+    return get_base_dir()
+
+
+def get_data_dir() -> str:
+    """
+    Возвращает каталог пользовательских данных.
+
+    Portable-режим: если рядом с приложением лежит portable.flag —
+    данные хранятся в каталоге приложения (get_base_dir()).
+    Иначе — %LOCALAPPDATA%\\NotesPPK (при отсутствии переменной
+    окружения — домашний каталог пользователя).
+    """
+    if os.path.isfile(os.path.join(get_base_dir(), "portable.flag")):
+        return get_base_dir()
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(local_app, "NotesPPK")
+
+
+# v57: константы каталогов (единый источник — функции выше).
+BASE_DIR = get_base_dir()
+_BASE_DIR = BASE_DIR  # совместимость со старыми импортами (_BASE_DIR в note_app_v57.py)
+RESOURCE_DIR = get_resource_dir()
+IS_PORTABLE = os.path.isfile(os.path.join(BASE_DIR, "portable.flag"))
+DATA_DIR = get_data_dir()
+
+# v57: рабочие данные — в DATA_DIR (portable: папка приложения,
+# иначе %LOCALAPPDATA%\NotesPPK). Ресурсы — в RESOURCE_DIR (sys._MEIPASS).
+DATA_FILE = os.path.join(DATA_DIR, "notes_data.json")
+OLD_DATA_FILE = os.path.join(DATA_DIR, "заметки_data.json")  # старое имя (миграция)
+TOKEN_FILE = os.path.join(DATA_DIR, "yd_token.json")
+SYNC_FILE = os.path.join(DATA_DIR, "notes_sync.json")
+SETTINGS_FILE = os.path.join(DATA_DIR, "app_settings.json")
 
 # Кольцо резервных копий данных: сдвигается перед каждой перезаписью основного
 # файла (bak — свежая копия, bak3 — самая старая).
@@ -39,14 +92,13 @@ BACKUP_FILES = [DATA_FILE + ".bak", DATA_FILE + ".bak2", DATA_FILE + ".bak3"]
 
 # Суточные снимки базы (v46): первая запись за день копирует notes_data.json
 # в snapshots/notes_ГГГГ-ММ-ДД.json — точка отката на вчерашний день.
-SNAPSHOT_DIR = os.path.join(_BASE_DIR, "snapshots")
+SNAPSHOT_DIR = os.path.join(DATA_DIR, "snapshots")
 SNAPSHOT_KEEP = 7  # сколько суточных снимков хранить
 
 
 def resource_path(name):
     """Путь к ресурсу: рядом с exe/скриптом или внутри one-file бандла PyInstaller."""
-    base = getattr(sys, "_MEIPASS", _BASE_DIR)
-    return os.path.join(base, name)
+    return os.path.join(RESOURCE_DIR, name)
 
 
 # Иконка окна (в панели задач и в заголовке)

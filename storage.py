@@ -15,6 +15,8 @@ shutil, time, typing) и config.py (уровень L0). Импорт tkinter, ur
 ни про сеть, поэтому тестируется и переиспользуется независимо.
 """
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -22,18 +24,103 @@ import shutil
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+# v57, шаг 2: Windows DPAPI (crypt32/kernel32) для шифрования локальных
+# секретов (yd_token.json). Импорт ctypes — только на Windows; на других
+# платформах обёртки dpapi_protect/dpapi_unprotect работают впрямую
+# (передача токена как есть / отказ от расшифровки).
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
 from config import (
     DATA_FILE, OLD_DATA_FILE, TOKEN_FILE, SYNC_FILE, SETTINGS_FILE,
     BACKUP_FILES, SNAPSHOT_DIR, SNAPSHOT_KEEP,
+    BASE_DIR, DATA_DIR, IS_PORTABLE,
 )
 
 # Кольцо резервных копий данных — BACKUP_FILES в config.py.
+
+
+# ---------- каталог данных и перенос из BASE_DIR (v57, шаг 1.2) ----------
+
+def ensure_data_dir() -> None:
+    """Гарантированно создаёт DATA_DIR перед любой записью; ошибки гасятся —
+    если каталог создать нельзя, вызывающий код получит обычную OSError
+    при открытии файла и обработает её по месту."""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+    except OSError:
+        pass
+
+
+def migrate_user_data_to_appdata() -> None:
+    """v57, шаг 1.2: безопасная ОДНОКРАТНАЯ миграция пользовательских файлов
+    из BASE_DIR (рядом с exe/скриптом) в DATA_DIR (%LOCALAPPDATA%\\NotesPPK).
+
+    Копирует (НЕ переносит — исходники остаются на месте) данные и снимки,
+    затем ставит маркер .migrated_from_base. Пропускается в portable-режиме,
+    когда BASE_DIR == DATA_DIR, при наличии маркера, а также если в DATA_DIR
+    уже есть хоть один пользовательский файл (значит, миграция была или уже
+    идут записи — затачивать ничего нельзя)."""
+    if IS_PORTABLE or os.path.normcase(
+            os.path.abspath(BASE_DIR)) == os.path.normcase(os.path.abspath(DATA_DIR)):
+        return
+    marker = os.path.join(DATA_DIR, ".migrated_from_base")
+    if (os.path.exists(marker) or os.path.exists(DATA_FILE)
+            or os.path.exists(SETTINGS_FILE) or os.path.exists(OLD_DATA_FILE)):
+        return
+    file_names = (
+        "notes_data.json", "заметки_data.json", "app_settings.json",
+        "notes_sync.json", "yd_token.json",
+        "notes_data.json.bak", "notes_data.json.bak2", "notes_data.json.bak3",
+    )
+    src_snap_dir = os.path.join(BASE_DIR, "snapshots")
+    # в BASE_DIR должно быть что-то из данных — иначе мигрировать нечего
+    if (not any(os.path.isfile(os.path.join(BASE_DIR, name))
+                for name in file_names)
+            and not os.path.isdir(src_snap_dir)):
+        return
+    ensure_data_dir()
+    # файлы: копируем только если в DATA_DIR их ещё нет (ничего не затираем)
+    for name in file_names:
+        src = os.path.join(BASE_DIR, name)
+        dst = os.path.join(DATA_DIR, name)
+        if os.path.isfile(src) and not os.path.exists(dst):
+            try:
+                shutil.copy2(src, dst)
+            except OSError:
+                pass
+    # каталог суточных снимков
+    if os.path.isdir(src_snap_dir):
+        try:
+            snap_names = os.listdir(src_snap_dir)
+        except OSError:
+            snap_names = []
+        try:
+            os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+        except OSError:
+            snap_names = []  # каталог не создать — снимки копировать некуда
+        for name in snap_names:
+            src = os.path.join(src_snap_dir, name)
+            dst = os.path.join(SNAPSHOT_DIR, name)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                try:
+                    shutil.copy2(src, dst)
+                except OSError:
+                    pass
+    # маркер выполненной миграции: исходные файлы в BASE_DIR НЕ удаляются
+    try:
+        with open(marker, "w", encoding="utf-8"):
+            pass
+    except OSError:
+        pass
 
 
 # ---------- миграция старых файлов ----------
 
 def migrate_old_file() -> None:
     """Переименовывает старый файл данных в новое имя, если новый ещё не создан."""
+    ensure_data_dir()
     if os.path.exists(OLD_DATA_FILE) and not os.path.exists(DATA_FILE):
         try:
             os.rename(OLD_DATA_FILE, DATA_FILE)
@@ -57,6 +144,7 @@ def load_settings() -> Dict[str, Any]:
 def save_settings(settings: Dict[str, Any]) -> None:
     """Записывает app_settings.json целиком; ошибки гасятся — без настроек
     приложение всё равно работает с умолчаниями."""
+    ensure_data_dir()
     try:
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(settings, f, ensure_ascii=False, indent=2)
@@ -131,6 +219,7 @@ def write_data_file(data: Any) -> bool:
     файла, и каждая запись падала). Если на диске уже ровно это содержимое —
     запись пропускается (кольцо копий не разбавляется дублями).
     Возвращает True при успехе."""
+    ensure_data_dir()
     tmp = f"{DATA_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
     try:
         try:
@@ -297,6 +386,7 @@ def save_sync_info(info: Dict[str, Any],
     v55: вместе со снимком сохраняется список имён ВСЕХ разделов (включая
     пустые) — по ключам заметок пустые разделы не видны, и без этого списка
     их удаление на другой машине невозможно отследить."""
+    ensure_data_dir()
     if data is not None:
         info = dict(info)
         info["notes_baseline"] = _baseline_snapshot(data)
@@ -317,26 +407,140 @@ def save_sync_info(info: Dict[str, Any],
             pass   # временный файл не остаётся мусором
 
 
+# ---------- Windows DPAPI: шифрование локальных секретов (v57, шаг 2) ----------
+# Токен Яндекс Диска хранится на диске зашифрованным через DPAPI
+# (привязка к пользователю Windows). Формат файла: "DPAPI1:" + base64.
+# Старые открытые токены v56 мигрируются автоматически при первом чтении.
+
+_DPAPI_PREFIX = "DPAPI1:"
+_CRYPTPROTECT_UI_FORBIDDEN = 0x1  # не показывать UI и не кэшировать в памяти
+
+if os.name == "nt":
+    class _DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD),
+                    ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+    _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    # argtypes/restype ОБЯЗАТЕЛЬНЫ для 64-битного Python: без явных типов
+    # ctypes считает возвращаемые указатели 32-битными числами и обрезает
+    # адреса (крахи/порча памяти при работе с HLOCAL и DATA_BLOB).
+    _crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB), wintypes.LPCWSTR,
+        ctypes.POINTER(_DATA_BLOB), ctypes.c_void_p,
+        ctypes.POINTER(_DATA_BLOB), wintypes.DWORD,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    _crypt32.CryptProtectData.restype = wintypes.BOOL
+    _crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB), ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(_DATA_BLOB), ctypes.c_void_p,
+        ctypes.POINTER(_DATA_BLOB), wintypes.DWORD,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    _kernel32.LocalFree.restype = ctypes.c_void_p
+
+    def _make_blob(data: bytes) -> "_DATA_BLOB":
+        """DATA_BLOB из байтов Python; буфер удерживается ссылкой в вызывающем
+        коде до конца обращения к crypt32."""
+        buf = ctypes.create_string_buffer(data, len(data))
+        return _DATA_BLOB(len(data),
+                          ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
+
+
+def dpapi_protect(plaintext: str) -> str:
+    """Шифрует строку через CryptProtectData (Windows); вне Windows
+    возвращает строку как есть. При сбое — OSError('CryptProtectData failed')."""
+    if os.name != "nt":
+        return plaintext
+    in_blob = _make_blob(plaintext.encode("utf-8"))
+    out_blob = _DATA_BLOB()
+    ok = _crypt32.CryptProtectData(
+        ctypes.byref(in_blob), None, None, None, None,
+        _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out_blob))
+    if not ok:
+        raise OSError("CryptProtectData failed")
+    try:
+        cipher = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        _kernel32.LocalFree(out_blob.pbData)  # память выделял crypt32 — освобождаем
+    return _DPAPI_PREFIX + base64.b64encode(cipher).decode("ascii")
+
+
+def dpapi_unprotect(stored: str) -> str:
+    """Расшифровывает строку формата 'DPAPI1:' + base64; при любой проблеме
+    (не тот префикс, не Windows, битый base64, сбой crypt32) возвращает ''."""
+    if not isinstance(stored, str) or not stored.startswith(_DPAPI_PREFIX):
+        return stored if isinstance(stored, str) else ""
+    if os.name != "nt":
+        return ""
+    try:
+        cipher = base64.b64decode(stored[len(_DPAPI_PREFIX):])
+    except (ValueError, binascii.Error):
+        return ""
+    in_blob = _make_blob(cipher)
+    out_blob = _DATA_BLOB()
+    ok = _crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob), None, None, None, None,
+        _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out_blob))
+    if not ok:
+        return ""
+    try:
+        plain = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        _kernel32.LocalFree(out_blob.pbData)
+    try:
+        return plain.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return ""
+
+
 # ---------- токен Яндекс Диска: yd_token.json ----------
 
 def read_token() -> Optional[str]:
-    """Читает OAuth-токен; если файла нет или он пуст — None."""
+    """Читает OAuth-токен; если файла нет или он пуст — None.
+
+    Содержимое с префиксом 'DPAPI1:' расшифровывается (пустая расшифровка —
+    None). Старый открытый токен v56 (без префикса) автоматически мигрируется
+    в шифртекст и возвращается как есть."""
     try:
         with open(TOKEN_FILE, "r", encoding="utf-8") as f:
-            token = f.read().strip()
-        return token if token else None
+            raw = f.read().strip()
     except (FileNotFoundError, OSError):
         return None
+    if not raw:
+        return None
+    if raw.startswith(_DPAPI_PREFIX):
+        token = dpapi_unprotect(raw)
+        return token if token else None
+    # открытый токен v56: молча переходим на шифрованный формат
+    save_token(raw)
+    return raw
 
 
 def save_token(token: str) -> Optional[str]:
-    """Записывает OAuth-токен. При успехе возвращает None; при ошибке —
-    текст OSError (интерфейс показывает его пользователю)."""
+    """Записывает OAuth-токен (на Windows — шифрованным через DPAPI,
+    атомарно: временный файл + flush/fsync + os.replace). При успехе
+    возвращает None; при ошибке — текст OSError (интерфейс показывает его
+    пользователю)."""
+    ensure_data_dir()
+    tmp_path = f"{TOKEN_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
     try:
-        with open(TOKEN_FILE, "w", encoding="utf-8") as f:
-            f.write(token)
+        encrypted = dpapi_protect(token.strip())
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(encrypted)
+            f.flush()
+            os.fsync(f.fileno())  # данные дойдут до диска до замены
+        os.replace(tmp_path, TOKEN_FILE)  # атомарная замена целевого файла
         return None
     except OSError as e:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass   # временный файл не остаётся мусором
         return str(e)
 
 

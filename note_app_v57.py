@@ -358,7 +358,8 @@ from config import (
 # вынесена в модуль storage.py (уровень L1). Имена функций прежние —
 # вызовы в остальном коде менять не нужно.
 from storage import (
-    migrate_old_file, load_settings, save_settings, update_settings,
+    migrate_old_file, migrate_user_data_to_appdata,
+    load_settings, save_settings, update_settings,
     rotate_data_backups, daily_snapshot, write_data_file,
     load_data_raw, validate_data, fill_missing_modified,
     load_sync_info, save_sync_info, read_token,
@@ -390,7 +391,7 @@ from sync import (
 from dialogs import (
     ask_name, ask_delete, ask_confirm, ask_summary, ask_conflict,
     ask_delete_conflict, ask_no_baseline, connect_dialog, show_message,
-    show_about,
+    show_about, first_run_wizard,
 )
 
 # v56: интеграция с Windows — системный трей, Single Instance, автозапуск
@@ -405,6 +406,9 @@ from win_integration import (
     start_activation_watcher,
 )
 
+# v57, шаг 1.2: сначала безопасная миграция данных из BASE_DIR в DATA_DIR
+# (%LOCALAPPDATA%\NotesPPK), затем переименование старого файла данных.
+migrate_user_data_to_appdata()
 migrate_old_file()
 
 
@@ -764,6 +768,14 @@ class NotesApp:
             self._set_banner("Яндекс Диск не подключён — редактирование заблокировано "
                              "(Опции → Синхронизация → Подключить Яндекс Диск…)", "gray")
             self._apply_startup()
+            # v57, шаг 3: мастер первого запуска при чистом старте — нет базы
+            # заметок и нет токена; свёрнутый старт и повторные запуски
+            # (first_run_shown в настройках) мастер не получают
+            is_minimized = ("--minimized" in sys.argv[1:] or self.start_minimized)
+            if not self.data and not is_minimized and not settings.get("first_run_shown"):
+                update_settings({"first_run_shown": True})
+                self.root.after(150, lambda: first_run_wizard(
+                    self.root, self._pal, self.connect_dialog))
 
     # ---------- интерфейс ----------
 
