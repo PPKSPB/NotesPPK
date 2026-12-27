@@ -45,7 +45,34 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from config import (FONT_MONO_DIALOG, FONT_DIALOG_LABEL, UNDO_LIMIT,
                     ICON_FILE, APP_VERSION, APP_RELEASE_DATE,
                     APP_AUTHOR, APP_SITE, APP_LICENSE)
+from localization import BUILTIN_LOCALIZATIONS
 from storage import save_token
+
+
+# ---------- локализация (v58, шаг 2) ----------
+
+def _tr(loc, key: str, **kwargs) -> str:
+    """Переводит строку диалога по ключу локализации.
+
+    Если передан экземпляр LocalizationManager (loc), строка берётся
+    из loc.tr(key, **kwargs) с подстановкой плейсхолдеров. При loc=None
+    (обратная совместимость со старым note_app_v58.py, ещё не передающим
+    менеджер) используется встроенный русский словарь
+    BUILTIN_LOCALIZATIONS["ru"]; kwargs подставляются через .format(),
+    при неверных плейсхолдерах возвращается текст без форматирования.
+    """
+    if loc is not None:
+        try:
+            return loc.tr(key, **kwargs)
+        except Exception:
+            pass
+    text = BUILTIN_LOCALIZATIONS["ru"]["strings"].get(key, key)
+    if kwargs:
+        try:
+            return text.format(**kwargs)
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+            return text
+    return text
 
 
 # ---------- вспомогательные помощники ----------
@@ -160,7 +187,7 @@ def retheme_dialog(win: tk.Toplevel, pal: Dict[str, str]) -> None:
 # ---------- ввод имени (разделы, заметки) ----------
 
 def ask_name(root: tk.Misc, pal: Dict[str, str], title: str,
-             label: str, initial: str = "") -> Optional[str]:
+             label: str, initial: str = "", loc=None) -> Optional[str]:
     """Окно ввода имени (v48) вместо simpledialog.askstring: у
     стандартного поля нет встроенной отмены, а привязки по коду клавиши
     к нему не применялись — в диалогах не работали Ctrl+Z и вставка в
@@ -258,8 +285,11 @@ def ask_name(root: tk.Misc, pal: Dict[str, str], title: str,
     row.pack(fill="x")
     # v55: порядок pack — сначала «Отмена» (крайняя справа), затем «ОК»
     # слева от неё: стандарт Windows [ОК] [Отмена], как в остальных диалогах
-    ttk.Button(row, text="Отмена", command=cancel).pack(side="right")
-    ttk.Button(row, text="ОК", command=ok).pack(side="right", padx=(0, 6))
+    # (v58, шаг 2: подписи кнопок — из локализации dlg.btn.*)
+    ttk.Button(row, text=_tr(loc, "dlg.btn.cancel"),
+               command=cancel).pack(side="right")
+    ttk.Button(row, text=_tr(loc, "dlg.btn.ok"),
+               command=ok).pack(side="right", padx=(0, 6))
     win.protocol("WM_DELETE_WINDOW", cancel)
     entry.focus_set()
     retheme_dialog(win, pal)  # v51: диалог красится текущей темой
@@ -272,13 +302,17 @@ def ask_name(root: tk.Misc, pal: Dict[str, str], title: str,
 # ---------- подтверждение удаления ----------
 
 def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
-                ok_text: str = "ОК") -> bool:
+                ok_text: Optional[str] = None, loc=None) -> bool:
     """Универсальное подтверждение (v55): собственное окно вместо
     системного messagebox — системное окно не перекрашивается темами
     и не поддаётся унификации Esc. Esc и «Отмена» закрывают с False,
     Enter и кнопка «ok_text» — с True. Тот же стиль, что у ask_name /
     ask_summary: Toplevel + transient, перекраска retheme_dialog,
-    центрирование center_dialog, порядок кнопок Windows [ok_text] [Отмена]."""
+    центрирование center_dialog, порядок кнопок Windows [ok_text] [Отмена].
+    ok_text=None — подпись кнопки берётся из локализации (dlg.btn.ok);
+    loc — экземпляр LocalizationManager (v58, шаг 2)."""
+    if ok_text is None:
+        ok_text = _tr(loc, "dlg.btn.ok")
     win = tk.Toplevel(root)
     win.title(title)
     win.resizable(False, False)
@@ -303,7 +337,9 @@ def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
 
     # v55: порядок pack — сначала «Отмена» (крайняя справа), затем
     # «ok_text» слева от неё: стандарт Windows [ok_text] [Отмена]
-    tk.Button(box, text="Отмена", width=12, command=no).pack(side="right")
+    # (v58, шаг 2: «Отмена» — из локализации dlg.btn.cancel)
+    tk.Button(box, text=_tr(loc, "dlg.btn.cancel"),
+              width=12, command=no).pack(side="right")
     tk.Button(box, text=ok_text, width=12, command=yes).pack(side="right", padx=(0, 8))
     win.bind("<Escape>", lambda e: no())  # Esc — «Отмена», как в остальных диалогах
     win.bind("<Return>", lambda e: yes())
@@ -317,23 +353,28 @@ def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
     return choice["v"]
 
 
-def ask_delete(root: tk.Misc, pal: Dict[str, str], question: str) -> bool:
+def ask_delete(root: tk.Misc, pal: Dict[str, str], question: str,
+               loc=None) -> bool:
     """Подтверждение удаления (v51, обобщено в v55): обёртка над
     ask_confirm с заголовком «Удаление» и кнопкой «Удалить». Esc и
     «Отмена» закрывают без удаления, Enter — «Удалить». True —
-    удаление подтверждено."""
-    return ask_confirm(root, pal, "Удаление", question, ok_text="Удалить")
+    удаление подтверждено. Тексты — из локализации (v58, шаг 2)."""
+    return ask_confirm(root, pal, _tr(loc, "dlg.delete.title"), question,
+                       ok_text=_tr(loc, "dlg.btn.delete"), loc=loc)
 
 
 # ---------- информационное окно вместо messagebox ----------
 
 def show_message(root: tk.Misc, pal: Dict[str, str], title: str, message: str,
-                 ok_text: str = "ОК") -> None:
+                 ok_text: Optional[str] = None, loc=None) -> None:
     """Информационное окно (v55): собственное модальное окно вместо
     системного messagebox (showinfo/showwarning/showerror) — единый стиль
     приложения: тема через retheme_dialog, центрирование через
     center_dialog, иконка главного окна; Enter, Esc и крестик закрывают
-    окно. По образцу ask_confirm, но с единственной кнопкой «ok_text»."""
+    окно. По образцу ask_confirm, но с единственной кнопкой «ok_text»
+    (ok_text=None — подпись из локализации dlg.btn.ok, v58 шаг 2)."""
+    if ok_text is None:
+        ok_text = _tr(loc, "dlg.btn.ok")
     win = tk.Toplevel(root)
     win.title(title)
     win.transient(root)
@@ -372,7 +413,7 @@ ABOUT_TEXT_FONT = ("Segoe UI", 9)
 ABOUT_LINK_FONT = ("Segoe UI", 9, "underline")
 
 
-def show_about(root: tk.Misc, pal: Dict[str, str]) -> None:
+def show_about(root: tk.Misc, pal: Dict[str, str], loc=None) -> None:
     """Окно «О программе» (по образцу LauncherPPK): крупный заголовок
     «NotesPPK v…», дата выпуска, краткое описание, автор, кликабельная
     ссылка на сайт (подчёркнутая, цвет ссылки активной темы, курсор-ладошка,
@@ -381,7 +422,7 @@ def show_about(root: tk.Misc, pal: Dict[str, str]) -> None:
     перекраска retheme_dialog, центрирование center_dialog; Enter, Esc
     и крестик закрывают окно."""
     win = tk.Toplevel(root)
-    win.title("О программе")
+    win.title(_tr(loc, "dlg.about.title"))
     win.transient(root)
     win.resizable(False, False)
     try:
@@ -391,28 +432,31 @@ def show_about(root: tk.Misc, pal: Dict[str, str]) -> None:
     win.configure(padx=18, pady=14)  # поля как в «О программе» LauncherPPK
 
     # Заголовок: название и версия крупным полужирным шрифтом
-    tk.Label(win, text=f"NotesPPK {APP_VERSION}", font=ABOUT_TITLE_FONT,
+    # (v58, шаг 2: строки — из локализации dlg.about.*)
+    tk.Label(win, text=_tr(loc, "dlg.about.version", version=APP_VERSION),
+             font=ABOUT_TITLE_FONT,
              anchor="w").pack(fill="x", pady=(0, 4))
 
     # Дата выпуска (приглушённый цвет — как fg_muted у LauncherPPK)
-    date_lbl = tk.Label(win, text=f"Дата выпуска: {APP_RELEASE_DATE}",
+    date_lbl = tk.Label(win,
+                        text=_tr(loc, "dlg.about.release_date",
+                                 date=APP_RELEASE_DATE),
                         font=ABOUT_TEXT_FONT, anchor="w")
     date_lbl.pack(fill="x", pady=(0, 10))
 
     # Краткое описание приложения
-    tk.Label(win, text="Десктопный блокнот-каталогизатор с облачной "
-                       "синхронизацией",
+    tk.Label(win, text=_tr(loc, "dlg.about.description"),
              font=ABOUT_TEXT_FONT, justify="left", wraplength=380,
              anchor="w").pack(fill="x", pady=(0, 10))
 
     # Автор
-    tk.Label(win, text=f"Автор: {APP_AUTHOR}", font=ABOUT_TEXT_FONT,
-             anchor="w").pack(fill="x")
+    tk.Label(win, text=_tr(loc, "dlg.about.author", author=APP_AUTHOR),
+             font=ABOUT_TEXT_FONT, anchor="w").pack(fill="x")
 
     # Кликабельная ссылка на сайт: подчёркнутая, цветом pal["link"],
     # курсор-ладошка, по клику — браузер по умолчанию
-    site_lbl = tk.Label(win, text=f"Сайт: {APP_SITE}", font=ABOUT_LINK_FONT,
-                        cursor="hand2", anchor="w")
+    site_lbl = tk.Label(win, text=_tr(loc, "dlg.about.site", site=APP_SITE),
+                        font=ABOUT_LINK_FONT, cursor="hand2", anchor="w")
     site_lbl.pack(fill="x")
     site_lbl.bind(
         "<Button-1>",
@@ -420,8 +464,8 @@ def show_about(root: tk.Misc, pal: Dict[str, str]) -> None:
     )
 
     # Лицензия
-    tk.Label(win, text=f"Лицензия: {APP_LICENSE}", font=ABOUT_TEXT_FONT,
-             anchor="w").pack(fill="x", pady=(0, 12))
+    tk.Label(win, text=_tr(loc, "dlg.about.license", license=APP_LICENSE),
+             font=ABOUT_TEXT_FONT, anchor="w").pack(fill="x", pady=(0, 12))
 
     # Кнопка «Закрыть» — строго самая правая (стандарт LauncherPPK)
     btn_bar = tk.Frame(win)
@@ -430,8 +474,8 @@ def show_about(root: tk.Misc, pal: Dict[str, str]) -> None:
     def close(_e=None):
         win.destroy()
 
-    ttk.Button(btn_bar, text="Закрыть", width=11, command=close).pack(
-        side="right")
+    ttk.Button(btn_bar, text=_tr(loc, "dlg.btn.close"), width=11,
+               command=close).pack(side="right")
 
     win.protocol("WM_DELETE_WINDOW", close)
     win.bind("<Escape>", close)     # Esc — закрыть
@@ -451,28 +495,28 @@ def show_about(root: tk.Misc, pal: Dict[str, str]) -> None:
 # ---------- диалоги слияния с Яндекс Диска ----------
 
 def ask_summary(root: tk.Misc, pal: Dict[str, str],
-                n_all: int, n_conf: int, n_del: int = 0) -> Optional[str]:
+                n_all: int, n_conf: int, n_del: int = 0,
+                loc=None) -> Optional[str]:
     """Сводка по обновлению: что затронуто и как быть с конфликтами.
-    Возвращает each / local / defer (Esc и крестик — defer)."""
+    Возвращает each / local / defer (Esc и крестик — defer).
+    Тексты — из локализации dlg.summary.* (v58, шаг 2)."""
     win = tk.Toplevel(root)
-    win.title("Обновление с Яндекс Диска")
+    win.title(_tr(loc, "dlg.summary.title"))
     win.transient(root)
     win.grab_set()
     win.resizable(False, False)
     frm = tk.Frame(win, padx=14, pady=12)
     frm.pack(fill="both", expand=True)
-    head = f"Обновление затронет {n_all} заметок, из них конфликтуют: {n_conf}."
+    head = _tr(loc, "dlg.summary.header", n_all=n_all, n_conf=n_conf)
     if n_del:
-        head += (f"\nПланируется удалений: {n_del} — в том числе конфликты "
-                 "«удаление/правка».")
-    head += "\nНеконфликтные заметки обновятся сразу."
+        head += _tr(loc, "dlg.summary.header_del", n_del=n_del)
+    head += _tr(loc, "dlg.summary.footer")
     tk.Label(frm, justify="left", wraplength=430,
              text=head).pack(anchor="w")
     # v55 (задача 1): пояснение разницы между перезаписью ЯДиска и паузой
+    # (v58, шаг 2: пояснение — dlg.summary.hint)
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
-             text=("Оставить локальные — ваши версии перезапишут Яндекс Диск.\n"
-                   "Отложить (решить позже) — сейчас ничего не менять; решить\n"
-                   "позже (Опции → Синхронизация → Синхронизировать сейчас).")
+             text=_tr(loc, "dlg.summary.hint")
              ).pack(anchor="w", pady=(8, 0))
     box = tk.Frame(frm)
     box.pack(fill="x", pady=(10, 0))
@@ -481,11 +525,11 @@ def ask_summary(root: tk.Misc, pal: Dict[str, str],
         choice["v"] = v
         win.destroy()
     # v55 (задача 1): ширины кнопок — по длине текста, ничего не обрезается
-    tk.Button(box, text="Посмотреть конфликты по одному", width=31,
+    tk.Button(box, text=_tr(loc, "dlg.summary.btn.each"), width=31,
               command=lambda: pick("each")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Оставить локальные (перезаписать ЯДиск)", width=41,
+    tk.Button(box, text=_tr(loc, "dlg.summary.btn.local"), width=41,
               command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Отложить (решить позже)", width=25,
+    tk.Button(box, text=_tr(loc, "dlg.btn.defer"), width=25,
               command=lambda: pick("defer")).pack(side="left")
     # v51: Esc и крестик — «Отложить (решить позже)», как и в диалоге
     # конфликта; раньше крестик молча оставлял локальные версии
@@ -500,30 +544,33 @@ def ask_summary(root: tk.Misc, pal: Dict[str, str],
 
 def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
                  local_note: Dict[str, Any],
-                 remote_note: Dict[str, Any]) -> Optional[str]:
+                 remote_note: Dict[str, Any],
+                 loc=None) -> Optional[str]:
     """Диалог по одной заметке — утверждённая формулировка (вариант 3).
-    Возвращает remote / local / defer (Esc и крестик — defer)."""
+    Возвращает remote / local / defer (Esc и крестик — defer).
+    Тексты — из локализации dlg.conflict.* (v58, шаг 2)."""
     sect, title = key
     win = tk.Toplevel(root)
-    win.title("Конфликт версий")
+    win.title(_tr(loc, "dlg.conflict.title"))
     win.transient(root)
     win.grab_set()
     win.resizable(False, False)
     frm = tk.Frame(win, padx=14, pady=12)
     frm.pack(fill="both", expand=True)
     tk.Label(frm, justify="left", wraplength=430,
-             text=f"Заметка «{title}» изменена и на Яндекс Диске, и локально.").pack(anchor="w")
+             text=_tr(loc, "dlg.conflict.text", title=title)).pack(anchor="w")
     def fmt(ts):
         try:
             return time.strftime("%d.%m.%Y %H:%M", time.localtime(ts))
         except (OverflowError, OSError, TypeError, ValueError):
             return "?"
     tk.Label(frm, justify="left", anchor="w", font=FONT_MONO_DIALOG,
-             text=(f"   на Яндекс Диске:  изменена {fmt(remote_note.get('modified'))}\n"
-                   f"   локально:   изменена {fmt(local_note.get('modified'))} "
-                   "(ваши правки)")).pack(anchor="w", pady=(8, 2))
+             text=_tr(loc, "dlg.conflict.dates",
+                      remote=fmt(remote_note.get("modified")),
+                      local=fmt(local_note.get("modified")))).pack(
+        anchor="w", pady=(8, 2))
     tk.Label(frm, justify="left",
-             text="Какую версию оставить?").pack(anchor="w", pady=(6, 8))
+             text=_tr(loc, "dlg.conflict.question")).pack(anchor="w", pady=(6, 8))
     box = tk.Frame(frm)
     box.pack(fill="x")
     choice = {"v": None}
@@ -531,19 +578,16 @@ def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
         choice["v"] = v
         win.destroy()
     # v55 (задача 1): ширины кнопок — по длине текста, ничего не обрезается
-    tk.Button(box, text="Взять версию с Яндекс Диска", width=28,
+    tk.Button(box, text=_tr(loc, "dlg.conflict.btn.remote"), width=28,
               command=lambda: pick("remote")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Оставить вашу (перезаписать ЯДиск)", width=38,
+    tk.Button(box, text=_tr(loc, "dlg.conflict.btn.local"), width=38,
               command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Отложить (решить позже)", width=25,
+    tk.Button(box, text=_tr(loc, "dlg.btn.defer"), width=25,
               command=lambda: pick("defer")).pack(side="left")
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
-             text=("Взять с Яндекс Диска — локальный текст заменится; ваша правка не пропадёт: "
-                   "сохранится в резервных копиях.\n"
-                   "Оставить вашу (перезаписать ЯДиск) — версия на ЯДиске будет заменена\n"
-                   "вашей и уйдёт выгрузкой на Яндекс Диск.\n"
-                   "Отложить (решить позже) — сейчас ничего не менять; вопрос повторится "
-                   "при следующей проверке синхронизации.")).pack(anchor="w", pady=(10, 0))
+             text=(_tr(loc, "dlg.conflict.hint1") + "\n"
+                   + _tr(loc, "dlg.conflict.hint2") + "\n"
+                   + _tr(loc, "dlg.defer.hint"))).pack(anchor="w", pady=(10, 0))
     win.bind("<Escape>", lambda e: pick("defer"))  # v51: Esc — как «Отложить»
     retheme_dialog(win, pal)
     win.update_idletasks()
@@ -554,33 +598,33 @@ def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
 
 def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
                         kind: str,
-                        remote_note: Dict[str, Any]) -> Optional[str]:
+                        remote_note: Dict[str, Any],
+                        loc=None) -> Optional[str]:
     """Диалог конфликта «удаление/правка» (v52). kind:
     deleted_there — заметка удалена на Яндекс Диске, здесь изменена;
     deleted_here — заметка удалена здесь, на Яндекс Диске изменена.
-    Возвращает restore / delete / defer (Esc и крестик — defer)."""
+    Возвращает restore / delete / defer (Esc и крестик — defer).
+    Тексты — из локализации dlg.dconflict.* (v58, шаг 2)."""
     sect, title = key
     win = tk.Toplevel(root)
-    win.title("Конфликт: заметка и удаление")
+    win.title(_tr(loc, "dlg.dconflict.title"))
     win.transient(root)
     win.grab_set()
     win.resizable(False, False)
     frm = tk.Frame(win, padx=14, pady=12)
     frm.pack(fill="both", expand=True)
     if kind == "deleted_here":
-        head = (f"Заметка «{title}» удалена здесь, но на Яндекс Диске она изменена.")
-        btn_keep, val_keep = "Вернуть заметку", "restore"
-        hint = ("Вернуть — заметка останется со своей версией с Яндекс Диска.\n"
-                "Удалить — заметка будет удалена и здесь; правка с ЯДиска не сохранится.\n"
-                "Отложить (решить позже) — сейчас ничего не менять; вопрос повторится "
-                "при следующей проверке синхронизации.")
+        head = _tr(loc, "dlg.dconflict.text_here", title=title)
+        btn_keep, val_keep = _tr(loc, "dlg.dconflict.btn.restore"), "restore"
+        hint = (_tr(loc, "dlg.dconflict.hint1_restore") + "\n"
+                + _tr(loc, "dlg.dconflict.hint2_restore") + "\n"
+                + _tr(loc, "dlg.defer.hint"))
     else:
-        head = (f"Заметка «{title}» удалена на Яндекс Диске, но здесь она изменена.")
-        btn_keep, val_keep = "Оставить здесь", "keep"
-        hint = ("Оставить — ваша версия останется и будет выгружена на Яндекс Диск.\n"
-                "Удалить — заметка исчезнет и с этого компьютера (как на ЯДиске).\n"
-                "Отложить (решить позже) — сейчас ничего не менять; вопрос повторится "
-                "при следующей проверке синхронизации.")
+        head = _tr(loc, "dlg.dconflict.text_there", title=title)
+        btn_keep, val_keep = _tr(loc, "dlg.dconflict.btn.keep"), "keep"
+        hint = (_tr(loc, "dlg.dconflict.hint1_keep") + "\n"
+                + _tr(loc, "dlg.dconflict.hint2_keep") + "\n"
+                + _tr(loc, "dlg.defer.hint"))
     tk.Label(frm, justify="left", wraplength=430, text=head).pack(anchor="w")
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
              text=hint).pack(anchor="w", pady=(8, 0))
@@ -592,10 +636,10 @@ def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str]
         win.destroy()
     tk.Button(box, text=btn_keep, width=20,
               command=lambda: pick(val_keep)).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Удалить", width=12,
+    tk.Button(box, text=_tr(loc, "dlg.btn.delete"), width=12,
               command=lambda: pick("delete")).pack(side="left", padx=(0, 6))
     # v55 (задача 1): «Отложить (решить позже)» — пауза, а не перезапись
-    tk.Button(box, text="Отложить (решить позже)", width=25,
+    tk.Button(box, text=_tr(loc, "dlg.btn.defer"), width=25,
               command=lambda: pick("defer")).pack(side="left")
     win.bind("<Escape>", lambda e: pick("defer"))  # v51-стиль: Esc — как «Отложить»
     retheme_dialog(win, pal)
@@ -605,30 +649,27 @@ def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str]
     return choice["v"]
 
 
-def ask_no_baseline(root: tk.Misc, pal: Dict[str, str]) -> Optional[str]:
+def ask_no_baseline(root: tk.Misc, pal: Dict[str, str],
+                    loc=None) -> Optional[str]:
     """Первая сверка с Яндекс Диском (v55, баг 2): на облаке уже есть
     заметки, а локальная база ни разу не сверялась — собственное окно
     вместо системного messagebox (тот же стиль, что у ask_summary /
     ask_conflict). Возвращает download / upload / defer (Esc и крестик —
     defer: синхронизация приостановлена без изменения данных)."""
     win = tk.Toplevel(root)
-    win.title("Первая сверка с Яндекс Диском")
+    win.title(_tr(loc, "dlg.no_baseline.title"))
     win.transient(root)
     win.grab_set()
     win.resizable(False, False)
     frm = tk.Frame(win, padx=14, pady=12)
     frm.pack(fill="both", expand=True)
     tk.Label(frm, justify="left", wraplength=430,
-             text=("На Яндекс Диске уже есть заметки, а локальная база ещё ни разу "
-                   "не сверялась с ним.\n\nКакую версию оставить?")).pack(anchor="w")
-    # пояснение разницы между тремя действиями (v55, баг 2)
+             text=_tr(loc, "dlg.no_baseline.text")).pack(anchor="w")
+    # пояснение разницы между тремя действиями (v55, баг 2; v58 — dlg.no_baseline.hint*)
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
-             text=("Скачать с Яндекс Диска — локальная база будет заменена облачной "
-                   "(текущая сохранится в .bak).\n"
-                   "Отправить локальные — облачная база на Яндекс Диске будет "
-                   "перезаписана вашей локальной.\n"
-                   "Отложить — синхронизация будет приостановлена без изменения "
-                   "данных (повторить: Опции → Синхронизация).")
+             text=(_tr(loc, "dlg.no_baseline.hint1") + "\n"
+                   + _tr(loc, "dlg.no_baseline.hint2") + "\n"
+                   + _tr(loc, "dlg.no_baseline.hint3"))
              ).pack(anchor="w", pady=(8, 0))
     box = tk.Frame(frm)
     box.pack(fill="x", pady=(10, 0))
@@ -637,11 +678,11 @@ def ask_no_baseline(root: tk.Misc, pal: Dict[str, str]) -> Optional[str]:
         choice["v"] = v
         win.destroy()
     # v55 (баг 2): ширины кнопок — по длине текста, ничего не обрезается
-    tk.Button(box, text="Скачать с Яндекс Диска (заменить локальные)", width=43,
+    tk.Button(box, text=_tr(loc, "dlg.no_baseline.btn.download"), width=43,
               command=lambda: pick("download")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Отправить локальные (перезаписать ЯДиск)", width=41,
+    tk.Button(box, text=_tr(loc, "dlg.no_baseline.btn.upload"), width=41,
               command=lambda: pick("upload")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text="Отложить (не менять данные)", width=28,
+    tk.Button(box, text=_tr(loc, "dlg.no_baseline.btn.defer"), width=28,
               command=lambda: pick("defer")).pack(side="left")
     # Esc и крестик — «Отложить», как в остальных диалогах слияния (v51-стиль)
     win.protocol("WM_DELETE_WINDOW", lambda: pick("defer"))
@@ -656,47 +697,85 @@ def ask_no_baseline(root: tk.Misc, pal: Dict[str, str]) -> Optional[str]:
 # ---------- подключение Яндекс Диска ----------
 
 def connect_dialog(root: tk.Misc, pal: Dict[str, str],
-                   on_connected: Callable[[], None]) -> None:
+                   on_connected: Callable[[], None],
+                   loc=None) -> None:
     """Диалог ввода OAuth-токена Яндекс Диска. Токен записывается через
     storage.save_token (yd_token.json); после успешной записи окно
     закрывается и вызывается on_connected (в приложении это запуск
     синхронизации). Пустой токен и ошибка записи показываются через
     show_message — окно при этом остаётся открытым. Esc и крестик —
-    закрыть без подключения (v51)."""
+    закрыть без подключения (v51). Тексты — из локализации
+    dlg.connect.* (v58, шаг 2)."""
     dlg = tk.Toplevel(root)
-    dlg.title("Подключение Яндекс Диска")
+    dlg.title(_tr(loc, "dlg.connect.title"))
     dlg.transient(root)
     dlg.grab_set()
-    dlg.geometry("560x180")
-    center_dialog(root, dlg, 560, 180)
-    ttk.Label(dlg, text="Вставьте OAuth-токен Яндекс Диска (строка вида y0_…):",
-              font=FONT_DIALOG_LABEL).pack(anchor="w", padx=12, pady=(14, 6))
+    dlg.resizable(False, False)
+
+    # 2-шаговая инструкция (v58, шаг 0): как получить токен и куда его вставить
+    # (v58, шаг 2: текст — dlg.connect.instructions)
+    ttk.Label(
+        dlg,
+        text=_tr(loc, "dlg.connect.instructions"),
+        wraplength=520, justify="left", font=FONT_DIALOG_LABEL,
+    ).pack(anchor="w", padx=12, pady=(14, 8))
+
     entry = ttk.Entry(dlg, width=70)
     entry.pack(padx=12, pady=4)
     entry.bind("<Control-KeyPress>", entry_ctrl_key)  # вставка в любой раскладке (v48)
     entry.focus_set()
 
+    def open_poligon():
+        """Открыть Полигон Яндекс.Диска в браузере по умолчанию (v58, шаг 0)."""
+        webbrowser.open("https://yandex.ru/dev/disk/poligon/")
+
+    # заметная акцентная кнопка получения токена (цвет — из активной темы,
+    # перекраска выполняется ниже после retheme_dialog)
+    btn_get = tk.Button(dlg, text=_tr(loc, "dlg.connect.btn.get_token"),
+                        command=open_poligon)
+    btn_get.pack(anchor="w", padx=12, pady=(6, 10))
+
     def ok():
         token = entry.get().strip()
         if not token:
-            show_message(dlg, pal, "Пустой токен",
-                         "Вставьте токен, полученный на oauth.yandex.ru.")
+            show_message(dlg, pal, _tr(loc, "dlg.connect.empty_title"),
+                         _tr(loc, "dlg.connect.empty_msg"), loc=loc)
             return
         err = save_token(token)   # storage.py: запись yd_token.json
         if err:
-            show_message(dlg, pal, "Ошибка", f"Не удалось сохранить токен:\n{err}")
+            show_message(dlg, pal, _tr(loc, "dlg.connect.error_title"),
+                         _tr(loc, "dlg.connect.save_error", error=err),
+                         loc=loc)
             return
         dlg.destroy()
         on_connected()
 
-    ttk.Button(dlg, text="Подключить", command=ok).pack(pady=10)
+    # нижняя панель кнопок справа: действие слева, отмена справа (стандарт Windows)
+    btn_bar = ttk.Frame(dlg)
+    btn_bar.pack(side="bottom", fill="x", padx=12, pady=10)
+    # v58: при side="right" первым упакованным встаёт крайним справа —
+    # сначала «Отмена», затем «Подключить» слева от неё: [Подключить] [Отмена]
+    ttk.Button(btn_bar, text=_tr(loc, "dlg.btn.cancel"),
+               command=lambda: dlg.destroy()).pack(side="right")
+    ttk.Button(btn_bar, text=_tr(loc, "dlg.connect.btn.connect"),
+               command=ok).pack(side="right", padx=(0, 8))
+
     dlg.bind("<Return>", lambda e: ok())
     dlg.bind("<Escape>", lambda e: dlg.destroy())  # v51: Esc — закрыть без подключения
+
+    # автоподбор размера окна по содержимому — всё вмещается без обрезания
+    dlg.update_idletasks()
+    center_dialog(root, dlg)
     retheme_dialog(dlg, pal)
+    # после перекраски темы вернуть акцентной кнопке цвета выделения темы
+    btn_get.config(bg=pal["select_bg"], fg=pal["select_fg"],
+                   activebackground=pal["select_bg"],
+                   activeforeground=pal["select_fg"])
 
 
 def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
-                     on_connect: Callable[[], None]) -> None:
+                     on_connect: Callable[[], None],
+                     loc=None) -> None:
     """Мастер первого запуска (v57, шаг 3): показывается при чистом старте —
     нет ни базы заметок, ни токена Яндекс Диска. Кратко объясняет, как всё
     устроено (локальное хранение + синхронизация с папкой /NotesPPK), и
@@ -705,7 +784,7 @@ def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
     При нажатии «Подключить Яндекс Диск…» окно закрывается и вызывается
     on_connect (в приложении это открывает обычный диалог ввода токена)."""
     dlg = tk.Toplevel(root)
-    dlg.title("Добро пожаловать в NotesPPK")
+    dlg.title(_tr(loc, "dlg.first_run.title"))
     dlg.transient(root)
     dlg.grab_set()
     dlg.resizable(False, False)
@@ -718,22 +797,18 @@ def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
 
     ttk.Label(
         dlg,
-        text=("Добро пожаловать в NotesPPK!\n\n"
-              "Заметки хранятся локально на вашем компьютере и автоматически "
-              "синхронизируются с Яндекс Диском (папка /NotesPPK).\n\n"
-              "• Если у вас уже есть заметки в облаке, подключите аккаунт — "
-              "они загрузятся автоматически.\n"
-              "• Если вы запускаете программу впервые, подключение Яндекс "
-              "Диска создаст базу и разблокирует редактирование."),
+        text=(_tr(loc, "dlg.first_run.msg") + "\n\n"
+              + _tr(loc, "dlg.first_run.bullet1") + "\n"
+              + _tr(loc, "dlg.first_run.bullet2")),
         wraplength=480, justify="left", font=FONT_DIALOG_LABEL,
     ).pack(anchor="w", padx=14, pady=(14, 10))
 
     # нижняя панель кнопок справа: действие слева, отмена справа (стандарт Windows)
     btn_bar = ttk.Frame(dlg)
     btn_bar.pack(side="bottom", fill="x", padx=14, pady=10)
-    ttk.Button(btn_bar, text="Позже",
+    ttk.Button(btn_bar, text=_tr(loc, "dlg.btn.later"),
                command=lambda: dlg.destroy()).pack(side="right")
-    ttk.Button(btn_bar, text="Подключить Яндекс Диск…",
+    ttk.Button(btn_bar, text=_tr(loc, "dlg.first_run.btn.connect"),
                command=lambda: (dlg.destroy(), on_connect())).pack(
         side="right", padx=(0, 8))
 

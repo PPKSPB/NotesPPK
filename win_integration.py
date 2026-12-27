@@ -36,11 +36,13 @@ import threading
 import winreg
 from typing import Any, Callable, Optional, Tuple
 
+from localization import BUILTIN_LOCALIZATIONS
+
 # Имя приложения: ключ записи автозапуска в реестре и подсказка трея
 APP_NAME = "NotesPPK"
 
 # Имя главного скрипта, запускаемого из автозагрузки (лежит рядом с модулем)
-MAIN_SCRIPT_NAME = "note_app_v57.py"
+MAIN_SCRIPT_NAME = "note_app_v58.py"
 
 # Флаг командной строки: отключает контроль единственного экземпляра
 # (тестирование запуска двух копий из разных папок)
@@ -64,7 +66,7 @@ AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def _get_main_script_path() -> str:
-    """Возвращает путь к note_app_v57.py, расположенному рядом с win_integration.py."""
+    """Возвращает путь к note_app_v58.py, расположенному рядом с win_integration.py."""
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), MAIN_SCRIPT_NAME)
 
 
@@ -102,10 +104,40 @@ def build_autostart_command(minimized: bool = False) -> str:
     return cmd
 
 
-def set_windows_autostart(enabled: bool, minimized: bool = False) -> Tuple[bool, str]:
+def _autostart_tr(tr: Optional[Callable], key: str, **kwargs: Any) -> str:
+    """
+    Переводит строку автозапуска через переданный tr (LocalizationManager.tr).
+
+    При tr=None (обратная совместимость) или сбое перевода — безопасный
+    fallback на встроенный русский словарь BUILTIN_LOCALIZATIONS["ru"]:
+    строка берётся по ключу, kwargs подставляются через .format(); при
+    неверных плейсхолдерах возвращается текст без форматирования.
+    """
+    if callable(tr):
+        try:
+            return tr(key, **kwargs)
+        except Exception:
+            pass
+    text = BUILTIN_LOCALIZATIONS["ru"]["strings"].get(key, key)
+    if kwargs:
+        try:
+            return text.format(**kwargs)
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+            return text
+    return text
+
+
+def set_windows_autostart(
+    enabled: bool, minimized: bool = False,
+    tr: Optional[Callable] = None,
+) -> Tuple[bool, str]:
     """
     Создаёт или удаляет запись NotesPPK в HKCU\\...\\CurrentVersion\\Run
     (без прав администратора).
+
+    tr — опциональный колбэк перевода (LocalizationManager.tr); текст
+    ошибок берётся по ключам win.autostart.reg_error /
+    win.autostart.write_error, при tr=None — из встроенного ru-словаря.
 
     Возвращает кортеж (успех, текст_ошибки_если_есть).
     """
@@ -117,7 +149,7 @@ def set_windows_autostart(enabled: bool, minimized: bool = False) -> Tuple[bool,
         try:
             key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH)
         except OSError as exc:
-            return False, f"Не удалось открыть ветку реестра: {exc}"
+            return False, _autostart_tr(tr, "win.autostart.reg_error", error=exc)
     try:
         if enabled:
             winreg.SetValueEx(
@@ -130,7 +162,7 @@ def set_windows_autostart(enabled: bool, minimized: bool = False) -> Tuple[bool,
                 pass  # записи нет — удалять нечего, это не ошибка
         return True, ""
     except OSError as exc:
-        return False, f"Ошибка записи в реестр: {exc}"
+        return False, _autostart_tr(tr, "win.autostart.write_error", error=exc)
     finally:
         try:
             key.Close()

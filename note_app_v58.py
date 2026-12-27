@@ -406,6 +406,15 @@ from win_integration import (
     start_activation_watcher,
 )
 
+# v58, шаг 3А: локализация интерфейса (localization.py, уровни L1/L2).
+# LocalizationManager загружает localization.json из DATA_DIR (при
+# отсутствии — создаёт эталонный файл), show_recovery_dialog предлагает
+# восстановление при повреждении файла, get_localization_path() нужен
+# для диалога «Пользовательский язык…» (путь к localization.json).
+from localization import (
+    LocalizationManager, show_recovery_dialog, get_localization_path,
+)
+
 # v57, шаг 1.2: сначала безопасная миграция данных из BASE_DIR в DATA_DIR
 # (%LOCALAPPDATA%\NotesPPK), затем переименование старого файла данных.
 migrate_user_data_to_appdata()
@@ -684,6 +693,31 @@ class NotesApp:
                 self.root.state("zoomed")
             except tk.TclError:
                 pass
+        # v58, шаг 3А: локализация — инициализируется после загрузки
+        # app_settings.json (и определения активной темы) и до построения
+        # интерфейса. При повреждении localization.json показывается
+        # модальный диалог восстановления: «восстановить» — повторная
+        # загрузка файла, «выход» — прерывание запуска. Активный язык:
+        # ключ "language" в app_settings.json, иначе язык ОС (его код
+        # сохраняется в настройки).
+        self.loc = LocalizationManager()
+        self.loc.load()
+        if self.loc.load_error:
+            t0 = settings.get("theme", "standard")
+            pal0 = THEMES[t0] if t0 in THEMES else THEMES["standard"]
+            if not show_recovery_dialog(self.root, pal0):
+                self.root.destroy()
+                return
+            self.loc.load()  # после восстановления — повторная загрузка
+        saved_lang = settings.get("language")
+        if isinstance(saved_lang, str) and saved_lang in self.loc.languages:
+            self.loc.set_language(saved_lang)
+        else:
+            update_settings({"language": self.loc.current})
+        self.root.title(self.tr("app.title"))
+        # текущий текст подсказки поиска — переводится при смене языка
+        # (сравнения с ней в _search_* идут через это поле)
+        self.search_placeholder = self.tr("ui.search.placeholder")
         self._startup_done = False    # выбор заметки на старте ещё не сделан
         self.current_section = None   # имя открытого раздела
         self.current_note = None      # заголовок открытой заметки
@@ -765,8 +799,7 @@ class NotesApp:
         if token:
             self.start_sync()
         else:
-            self._set_banner("Яндекс Диск не подключён — редактирование заблокировано "
-                             "(Опции → Синхронизация → Подключить Яндекс Диск…)", "gray")
+            self._banner_tr("banner.no_token", "gray")
             self._apply_startup()
             # v57, шаг 3: мастер первого запуска при чистом старте — нет базы
             # заметок и нет токена; свёрнутый старт и повторные запуски
@@ -775,7 +808,8 @@ class NotesApp:
             if not self.data and not is_minimized and not settings.get("first_run_shown"):
                 update_settings({"first_run_shown": True})
                 self.root.after(150, lambda: first_run_wizard(
-                    self.root, self._pal, self.connect_dialog))
+                    self.root, self._pal, self.connect_dialog,
+                    loc=self.loc))
 
     # ---------- интерфейс ----------
 
@@ -790,7 +824,8 @@ class NotesApp:
         header = tk.Frame(self.root)
         header.pack(side="top", fill="x", pady=(4, 0))
 
-        self.options_btn = ttk.Menubutton(header, text="Опции", padding=(10, 4))
+        self.options_btn = ttk.Menubutton(header, text=self.tr("menu.options"),
+                                          padding=(10, 4))
         # v55: фиксированная ширина — кнопка «Опции» не меняет размер
         # при переключении тем
         self.options_btn.config(width=8)
@@ -844,7 +879,8 @@ class NotesApp:
                           "activeforeground", self._pal["btn_fg"],
                           "disabledforeground", self._pal["menu_disabled"])
 
-        self.status = ttk.Label(self.root, text="Готово", anchor="w", padding=(8, 3))
+        self.status = ttk.Label(self.root, text=self.tr("status.ready"),
+                                anchor="w", padding=(8, 3))
         self.status.pack(side="bottom", fill="x")
 
         # общая ширина обеих левых колонок — одна и та же, в пикселях
@@ -866,10 +902,10 @@ class NotesApp:
         # зазор 6 px между списком «Разделы» и кнопкой «Новый раздел»
         sec_btn_frame.pack(side="bottom", fill="x", pady=(6, 0))
         self.section_btns = []
-        for i, (text, cmd) in enumerate((("＋ Новый раздел", self.add_section),
-                                         ("✎ Переименовать", self.rename_section),
-                                         ("🗑 Удалить", self.delete_section))):
-            b = ttk.Button(sec_btn_frame, text=text, command=cmd)
+        for i, (key, cmd) in enumerate((("ui.btn.new_section", self.add_section),
+                                        ("ui.btn.rename", self.rename_section),
+                                        ("ui.btn.delete", self.delete_section))):
+            b = ttk.Button(sec_btn_frame, text=self.tr(key), command=cmd)
             # у первой кнопки нет верхнего отступа, у остальных — зазор 2 px;
             # нижняя «Удалить» встаёт вровень с низом редактора
             b.pack(fill="x", pady=0 if i == 0 else (2, 0))
@@ -892,7 +928,10 @@ class NotesApp:
                     sb.pack(side="right", fill="y", before=before_widget)
             widget.config(yscrollcommand=on_scroll)
 
-        ttk.Label(left_col, text="Разделы", font=FONT_HEADER).pack(anchor="w")
+        # v58, шаг 3А: заголовок сохранён в поле — переводится на лету
+        self.sec_header = ttk.Label(left_col, text=self.tr("ui.col.sections"),
+                                    font=FONT_HEADER)
+        self.sec_header.pack(anchor="w")
         # v55: рамка «Разделов» — тот же 1-px tk-бордюр #000000, что у
         # «Заметок»; темами не перекрашивается (атрибут _is_border_box,
         # пропуск в _walk_retheme)
@@ -921,10 +960,10 @@ class NotesApp:
         # зазор 6 px между списком «Заметки» и кнопкой «Новая заметка»
         note_btn_frame.pack(side="bottom", fill="x", pady=(6, 0))
         self.note_btns = []
-        for i, (text, cmd) in enumerate((("＋ Новая заметка", self.add_note),
-                                         ("✎ Переименовать", self.rename_note),
-                                         ("🗑 Удалить", self.delete_note))):
-            b = ttk.Button(note_btn_frame, text=text, command=cmd)
+        for i, (key, cmd) in enumerate((("ui.btn.new_note", self.add_note),
+                                        ("ui.btn.rename", self.rename_note),
+                                        ("ui.btn.delete", self.delete_note))):
+            b = ttk.Button(note_btn_frame, text=self.tr(key), command=cmd)
             # у первой кнопки нет верхнего отступа, у остальных — зазор 2 px;
             # нижняя «Удалить» встаёт вровень с низом редактора
             b.pack(fill="x", pady=0 if i == 0 else (2, 0))
@@ -938,7 +977,8 @@ class NotesApp:
         except tk.TclError:
             pass
 
-        self.notes_header = ttk.Label(mid_col, text="Заметки", font=FONT_HEADER)
+        self.notes_header = ttk.Label(mid_col, text=self.tr("ui.col.notes"),
+                                      font=FONT_HEADER)
         self.notes_header.pack(anchor="w")
 
         # поле поиска: над списком заметок; при наборе список перестраивается.
@@ -1133,45 +1173,58 @@ class NotesApp:
         update_settings(patch)
 
     def build_sync_menu(self):
+        # v58, шаг 3А: все подписи меню — через self.tr(); метод
+        # вызывается и при смене языка (пересборка меню на лету)
         options_menu = tk.Menu(self.options_btn, tearoff=0)
         sync_menu = tk.Menu(options_menu, tearoff=0)
-        sync_menu.add_command(label="Подключить Яндекс Диск…", command=self.connect_dialog)
-        sync_menu.add_command(label="Синхронизировать сейчас", command=self.start_sync)
-        sync_menu.add_command(label="Обновить с Яндекс Диска", command=self.pull_from_cloud)
+        sync_menu.add_command(label=self.tr("menu.sync.connect"),
+                              command=lambda: self.root.after(10, self.connect_dialog))
+        sync_menu.add_command(label=self.tr("menu.sync.now"),
+                              command=self.start_sync)
+        sync_menu.add_command(label=self.tr("menu.sync.pull"),
+                              command=self.pull_from_cloud)
         sync_menu.add_separator()
-        sync_menu.add_command(label="Отключить Яндекс Диск", command=self.disconnect_disk)
-        options_menu.add_cascade(label="Синхронизация", menu=sync_menu)
+        sync_menu.add_command(label=self.tr("menu.sync.disconnect"),
+                              command=lambda: self.root.after(10, self.disconnect_disk))
+        options_menu.add_cascade(label=self.tr("menu.sync"), menu=sync_menu)
 
         self.sort_var = tk.StringVar(value=self.sort_mode)
         sort_menu = tk.Menu(options_menu, tearoff=0)
-        sort_menu.add_radiobutton(label="По алфавиту", variable=self.sort_var,
+        sort_menu.add_radiobutton(label=self.tr("menu.sort.alpha"),
+                                  variable=self.sort_var,
                                   value="alpha", command=self.apply_sort_mode)
-        sort_menu.add_radiobutton(label="По дате изменения", variable=self.sort_var,
+        sort_menu.add_radiobutton(label=self.tr("menu.sort.mtime"),
+                                  variable=self.sort_var,
                                   value="mtime", command=self.apply_sort_mode)
-        options_menu.add_cascade(label="Сортировка", menu=sort_menu)
+        options_menu.add_cascade(label=self.tr("menu.sort"), menu=sort_menu)
         self.sort_menu = sort_menu
         self._update_sort_labels()
 
         self.startup_var = tk.StringVar(value=self.startup_mode)
         startup_menu = tk.Menu(options_menu, tearoff=0)
-        for label, value in (
-                ("Без выбора", "none"),
-                ("Первая (самая старая по дате)", "oldest"),
-                ("Последняя (самая новая по дате)", "newest"),
-                ("Популярная (чаще правили за неделю)", "popular")):
-            startup_menu.add_radiobutton(label=label, variable=self.startup_var,
-                                         value=value, command=self.apply_startup_mode)
-        options_menu.add_cascade(label="Заметка на старте", menu=startup_menu)
+        for label_key, value in (
+                ("menu.startup.none", "none"),
+                ("menu.startup.oldest", "oldest"),
+                ("menu.startup.newest", "newest"),
+                ("menu.startup.popular", "popular")):
+            startup_menu.add_radiobutton(label=self.tr(label_key),
+                                         variable=self.startup_var,
+                                         value=value,
+                                         command=self.apply_startup_mode)
+        options_menu.add_cascade(label=self.tr("menu.startup_note"),
+                                 menu=startup_menu)
 
         self.theme_var = tk.StringVar(
             value=getattr(self, "theme_name", "standard"))
         theme_menu = tk.Menu(options_menu, tearoff=0)
-        for tname, tlabel in (("standard", "Стандартная Windows"),
-                              ("day", "Яркая День"),
-                              ("night", "Ночная")):
-            theme_menu.add_radiobutton(label=tlabel, variable=self.theme_var,
-                                       value=tname, command=self._apply_theme_menu)
-        options_menu.add_cascade(label="Тема", menu=theme_menu)
+        for tname, key in (("standard", "menu.theme.standard"),
+                           ("day", "menu.theme.day"),
+                           ("night", "menu.theme.night")):
+            theme_menu.add_radiobutton(label=self.tr(key),
+                                       variable=self.theme_var,
+                                       value=tname,
+                                       command=self._apply_theme_menu)
+        options_menu.add_cascade(label=self.tr("menu.theme"), menu=theme_menu)
 
         # v56: подменю «Windows» — трей, положение окна и автозапуск
         # (win_integration.py). Состояния чекбоксов сохраняются в
@@ -1181,17 +1234,17 @@ class NotesApp:
         self.start_with_windows_var = tk.BooleanVar(value=self.start_with_windows)
         self.start_minimized_var = tk.BooleanVar(value=self.start_minimized)
         windows_menu = tk.Menu(options_menu, tearoff=0)
-        windows_menu.add_checkbutton(label="Сворачивать и закрывать в трей",
+        windows_menu.add_checkbutton(label=self.tr("menu.windows.tray"),
                                      variable=self.minimize_to_tray_var,
                                      command=self._on_toggle_minimize_to_tray)
-        windows_menu.add_checkbutton(label="Запоминать положение окна",
+        windows_menu.add_checkbutton(label=self.tr("menu.windows.remember_pos"),
                                      variable=self.remember_window_pos_var,
                                      command=self._on_toggle_remember_window_pos)
         windows_menu.add_separator()
-        windows_menu.add_checkbutton(label="Запускать с Windows",
+        windows_menu.add_checkbutton(label=self.tr("menu.windows.autostart"),
                                      variable=self.start_with_windows_var,
                                      command=self._on_toggle_start_with_windows)
-        windows_menu.add_checkbutton(label="Запускать свёрнутым",
+        windows_menu.add_checkbutton(label=self.tr("menu.windows.start_minimized"),
                                      variable=self.start_minimized_var,
                                      command=self._on_toggle_start_minimized)
         # пункт «Запускать свёрнутым» всегда активен: state="disabled" в
@@ -1200,13 +1253,30 @@ class NotesApp:
         # автозапуском обеспечивают обработчики: при включении свёрнутого
         # запуска без автозапуска автозапуск включается автоматически,
         # при отключении автозапуска галочка свёрнутого запуска снимается.
-        options_menu.add_cascade(label="Windows", menu=windows_menu)
+        options_menu.add_cascade(label=self.tr("menu.windows"), menu=windows_menu)
         self.windows_menu = windows_menu
+
+        # v58, шаг 3А: подменю «Язык» — все языки localization.json
+        # (radiobutton; выбор переключает интерфейс без перезапуска через
+        # switch_language) и справка «Пользовательский язык…»
+        self.lang_var = tk.StringVar(value=self.loc.current)
+        lang_menu = tk.Menu(options_menu, tearoff=0)
+        for code in self.loc.available_languages():
+            lang_menu.add_radiobutton(
+                label=self.loc.get_language_name(code),
+                variable=self.lang_var, value=code,
+                command=lambda c=code: self.switch_language(c))
+        lang_menu.add_separator()
+        lang_menu.add_command(label=self.tr("menu.language_custom"),
+                              command=lambda: self.root.after(10, self.show_custom_lang_dialog))
+        options_menu.add_cascade(label=self.tr("menu.language"), menu=lang_menu)
 
         # меню «Справка» отсутствует — пункт «О программе...» в конце меню «Опции»
         options_menu.add_separator()
-        options_menu.add_command(label="О программе...",
-                                 command=lambda: show_about(self.root, self._pal))
+        options_menu.add_command(label=self.tr("menu.about"),
+                                 command=lambda: self.root.after(
+                                     10, lambda: show_about(
+                                         self.root, self._pal, loc=self.loc)))
 
         self.options_btn.config(menu=options_menu)
 
@@ -1247,6 +1317,89 @@ class NotesApp:
         self.startup_mode = self.startup_var.get()
         update_settings({"startup": self.startup_mode})
 
+    # ---------- локализация и переключение языка (v58, шаг 3А) ----------
+
+    def tr(self, key, **kwargs):
+        """Краткий перевод через LocalizationManager (цепочка fallback:
+        активный язык -> en -> ru -> сам ключ). Доступен из любого
+        метода класса NotesApp."""
+        return self.loc.tr(key, **kwargs)
+
+    def switch_language(self, code):
+        """Переключает язык интерфейса без перезапуска: устанавливает
+        язык в LocalizationManager, сохраняет его в ключ "language"
+        app_settings.json и живым обновлением перерисовывает все
+        статические тексты интерфейса (refresh_ui_texts)."""
+        actual = self.loc.set_language(code)
+        update_settings({"language": actual})
+        self.refresh_ui_texts()
+
+    def refresh_ui_texts(self):
+        """Живое обновление статических текстов интерфейса: заголовок
+        окна, кнопка «Опции» и меню (полная пересборка), меню системного
+        трея (set_menu_labels), заголовки «Разделы»/«Заметки» (счётчик
+        учитывает активный поиск) и кнопки колонок, placeholder поиска
+        (только если в поле подсказка, а не пользовательский запрос),
+        tooltip кнопки синхронизации, текущий баннер статуса (если задан
+        из ключа локализации — v58 шаг 3Б) и нижняя строка состояния."""
+        self.root.title(self.tr("app.title"))
+        self.options_btn.config(text=self.tr("menu.options"))
+        self.build_sync_menu()
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            tray.set_menu_labels(self.tr("tray.open"),
+                                 self.tr("tray.sync"),
+                                 self.tr("tray.exit"))
+        self.sec_header.config(text=self.tr("ui.col.sections"))
+        # заголовок «Заметки»: обычный или со счётчиком поиска — через
+        # _update_search_counter (учитывает активный запрос)
+        self._update_search_counter()
+        for btn, key in zip(self.section_btns,
+                            ("ui.btn.new_section", "ui.btn.rename",
+                             "ui.btn.delete")):
+            btn.config(text=self.tr(key))
+        for btn, key in zip(self.note_btns,
+                            ("ui.btn.new_note", "ui.btn.rename",
+                             "ui.btn.delete")):
+            btn.config(text=self.tr(key))
+        # placeholder поиска: обновляем, только если в поле сейчас
+        # подсказка (старая или новая), а не пользовательский запрос
+        old_ph = self.search_placeholder
+        new_ph = self.tr("ui.search.placeholder")
+        self.search_placeholder = new_ph
+        if self.search_entry.get() in (old_ph, new_ph):
+            self.search_entry.delete(0, "end")
+            self.search_entry.insert(0, new_ph)
+            self.search_entry.config(fg=self._pal["placeholder"])
+        # tooltip кнопки синхронизации — перерисовать, если показан
+        if getattr(self, "_sync_tip", None) is not None:
+            self._sync_tip_show()
+        # баннер: если задан из ключа локализации — перевести на новом
+        # языке (v58, шаг 3Б); для динамического текста без ключа не трогать
+        b_state = getattr(self, "_banner_state", None)
+        if b_state:
+            self._banner_tr(b_state[0], getattr(self, "_banner_kind", "gray"),
+                            **b_state[1])
+        self._refresh_status()
+
+    def show_custom_lang_dialog(self):
+        """Справка о пользовательских языках (v58, шаг 3А, исправление
+        зависания): пояснение из ключей dlg.custom_lang.* через проверенное
+        show_message из dialogs.py. Прежнее самодельное окно создавалось с
+        withdraw() и никогда не деиконификацировалось — невидимый модальный
+        Toplevel с grab_set() блокировал главное окно и не мог быть закрыт
+        (зависание UI при открытии «Пользовательский язык…»). show_message
+        гарантирует корректный порядок: transient -> retheme_dialog ->
+        center_dialog -> grab_set -> focus_set -> wait_window, протокол
+        WM_DELETE_WINDOW, закрытие по Enter/Esc/крестику, иконка и тема
+        главного окна. Комментарий про «запрет импорта dialogs.py циклом»
+        был неактуален: show_message уже импортирован в шапке модуля."""
+        show_message(self.root, self._pal,
+                     self.tr("dlg.custom_lang.title"),
+                     self.tr("dlg.custom_lang.message",
+                             path=get_localization_path()),
+                     loc=self.loc)
+
     # ---------- Windows: трей, позиция, автозапуск (v56) ----------
 
     def _init_tray(self):
@@ -1261,6 +1414,11 @@ class NotesApp:
             on_restore=lambda: self.root.after(0, self._tray_restore),
             on_sync=lambda: self.root.after(0, self.start_sync),
             on_exit=lambda: self.root.after(0, self._quit_app),
+            # v58, шаг 3А: подписи меню трея из локализации; при смене
+            # языка обновляются через set_menu_labels() в refresh_ui_texts
+            menu_open_label=self.tr("tray.open"),
+            menu_sync_label=self.tr("tray.sync"),
+            menu_exit_label=self.tr("tray.exit"),
             icon_path=ICON_FILE,
         )
 
@@ -1367,12 +1525,14 @@ class NotesApp:
         в нативном tk.Menu Windows рисует текст с белым 3D-тиснением)."""
         enabled = bool(self.start_with_windows_var.get())
         minimized = bool(self.start_minimized_var.get()) if enabled else False
-        ok, err = set_windows_autostart(enabled, minimized)
+        ok, err = set_windows_autostart(enabled, minimized, tr=self.loc.tr)
         if not ok:
             # откат чекбокса: реестр не изменялся
             self.start_with_windows_var.set(not enabled)
-            show_message(self.root, self._pal, "Автозапуск",
-                         err or "Не удалось записать автозапуск в реестр.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.autostart.title"),
+                         err or self.tr("msg.autostart.fallback"),
+                         loc=self.loc)
             return
         self.start_with_windows = enabled
         if not enabled:
@@ -1393,11 +1553,13 @@ class NotesApp:
         автозапуск уже включён — просто обновляем реестр."""
         minimized = bool(self.start_minimized_var.get())
         autostart = self.start_with_windows or minimized
-        ok, err = set_windows_autostart(autostart, minimized)
+        ok, err = set_windows_autostart(autostart, minimized, tr=self.loc.tr)
         if not ok:
             self.start_minimized_var.set(not minimized)
-            show_message(self.root, self._pal, "Автозапуск",
-                         err or "Не удалось записать автозапуск в реестр.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.autostart.title"),
+                         err or self.tr("msg.autostart.fallback"),
+                         loc=self.loc)
             return
         self.start_minimized = minimized
         if autostart and not self.start_with_windows:
@@ -1410,13 +1572,13 @@ class NotesApp:
     def _update_sort_labels(self):
         """Показывает в меню текущее направление сортировки."""
         if self.sort_mode == "alpha":
-            alpha = ("По алфавиту (А → Я)" if self.sort_dir > 0
-                     else "По алфавиту (Я → А)")
-            mtime = "По дате изменения"
+            alpha = (self.tr("menu.sort.alpha_fwd") if self.sort_dir > 0
+                     else self.tr("menu.sort.alpha_rev"))
+            mtime = self.tr("menu.sort.mtime")
         else:
-            alpha = "По алфавиту"
-            mtime = ("По дате изменения (свежие сверху)" if self.sort_dir > 0
-                     else "По дате изменения (старые сверху)")
+            alpha = self.tr("menu.sort.alpha")
+            mtime = (self.tr("menu.sort.mtime_new") if self.sort_dir > 0
+                     else self.tr("menu.sort.mtime_old"))
         self.sort_menu.entryconfig(0, label=alpha)
         self.sort_menu.entryconfig(1, label=mtime)
 
@@ -1436,7 +1598,7 @@ class NotesApp:
             tip.iconbitmap(ICON_FILE)
         except (tk.TclError, OSError):
             pass
-        tk.Label(tip, text="Синхронизировать сейчас",
+        tk.Label(tip, text=self.tr("hint.sync_now"),
                  bg=pal["win_bg"], fg=pal["win_fg"],
                  bd=1, relief="solid", highlightthickness=0,
                  highlightbackground=pal["border"],
@@ -1579,8 +1741,12 @@ class NotesApp:
                        (getattr(self, "_rz_corner", None), "strip_corner")):
             if w is not None:
                 self._safe_config(w, "bg", pal[key])
-        # баннер перекрашивается в текущем состоянии
-        self._set_banner(self.banner.get(), getattr(self, "_banner_kind", "gray"))
+        # баннер перекрашивается в текущем состоянии (v58 3Б: состояние
+        # ключ/аргументы сохраняется, чтобы не сбрасывать живой перевод)
+        b_state = getattr(self, "_banner_state", None)
+        self._set_banner(self.banner.get(), getattr(self, "_banner_kind", "gray"),
+                         key=b_state[0] if b_state else None,
+                         banner_kwargs=b_state[1] if b_state else None)
         # редактор: bg/fg/курсор по теме, состояние — прежнее
         self._update_editor_state()
         # поиск: подсказка или обычный цвет
@@ -1680,16 +1846,28 @@ class NotesApp:
                 except (tk.TclError, KeyError):
                     pass
 
-    def _set_banner(self, text, kind):
+    def _set_banner(self, text, kind, key=None, banner_kwargs=None):
         pal = getattr(self, "_pal", None) or THEMES["standard"]
         bg = pal.get("banner_" + kind, pal["banner_gray"])
         fg = pal["banner_red_fg"] if kind == "red" else pal["banner_fg"]
         self._banner_kind = kind  # v51: смена темы перекрасит текущий баннер
+        # v58, шаг 3Б: запоминаем пару (ключ, аргументы) — при смене языка
+        # баннер переводится заново в refresh_ui_texts; для динамического
+        # текста без ключа состояние сбрасывается
+        self._banner_state = ((key, dict(banner_kwargs or {}))
+                              if key else None)
         self.banner.config(state="normal")
         self.banner.delete(0, "end")
         self.banner.insert(0, text)
         self.banner.config(state="readonly", readonlybackground=bg, fg=fg)
         self.banner.select_range(0, "end")
+
+    def _banner_tr(self, key, kind, **kwargs):
+        """v58, шаг 3Б: баннер из ключа локализации — текст переводится
+        через self.tr, а ключ с аргументами запоминается в _banner_state
+        для живого обновления при смене языка."""
+        self._set_banner(self.tr(key, **kwargs), kind,
+                         key=key, banner_kwargs=kwargs)
 
     def _copy_banner(self, _event=None):
         """Правый клик по баннеру — копирует весь текст в буфер обмена."""
@@ -1924,7 +2102,7 @@ class NotesApp:
                     self.root.after_cancel(self._push_job)
                     self._push_job = None
                 self._refresh_status()
-                self._set_banner("✔ Синхронизировано", "green")
+                self._banner_tr("banner.synced_ok", "green")
 
     def _refresh_cloud_texts(self):
         """Запомнить, какие версии текстов заведомо лежат на Диске (v42).
@@ -2046,17 +2224,20 @@ class NotesApp:
 
     def save(self):
         if not write_data_file(self.data):
-            show_message(self.root, self._pal, "Ошибка сохранения",
-                         f"Не удалось сохранить:\n{DATA_FILE}")
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.save.msg", file=DATA_FILE),
+                         loc=self.loc)
             return False
         return True
 
     def _refresh_status(self):
-        """Собирает нижнюю строку статуса: раздел → заметка (дата изменения)."""
+        """Собирает нижнюю строку статуса: раздел → заметка (дата изменения).
+        v58, шаг 3А: тексты — из ключей локализации (status.*)."""
         if not self.current_section:
-            self.status.config(text="Готово")
+            self.status.config(text=self.tr("status.ready"))
             return
-        text = f"Раздел: {self.current_section}"
+        text = self.tr("status.section", section=self.current_section)
         if self.current_note:
             sec = self.get_section(self.current_section)
             note = next((n for n in sec["notes"]
@@ -2065,9 +2246,12 @@ class NotesApp:
                 ts = note.get("modified", 0)
                 if ts:
                     stamp = time.strftime("%d.%m.%Y %H:%M", time.localtime(ts))
+                    # дата и стрелка — языконейтральны, перевод не нужен
                     text = f"{self.current_section} → {self.current_note} ({stamp})"
                 else:
-                    text = f"{self.current_section} → {self.current_note}"
+                    text = self.tr("status.note_modified",
+                                   section=self.current_section,
+                                   note=self.current_note)
         self.status.config(text=text)
 
     def get_section(self, name):
@@ -2134,34 +2318,40 @@ class NotesApp:
 
     def add_section(self):
         self.save_note()  # зафиксировать правки открытой заметки до переключения
-        name = ask_name(self.root, self._pal, "Новый раздел", "Название раздела:")
+        name = ask_name(self.root, self._pal,
+                        self.tr("msg.section.new"),
+                        self.tr("msg.section.prompt"), loc=self.loc)
         if not name:
             return
         if not name.strip():
-            show_message(self.root, self._pal, "Недопустимое имя",
-                         "Имя не может состоять только из пробелов.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.invalid_name.title"),
+                         self.tr("msg.invalid_name.msg"), loc=self.loc)
             return
         if self.get_section(name):
-            show_message(self.root, self._pal, "Есть такое",
-                         f"Раздел «{name}» уже существует.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.duplicate.title"),
+                         self.tr("msg.section.exists.msg", name=name),
+                         loc=self.loc)
             return
         similar = next((s["name"] for s in self.data
                         if _normalize_lookalike(s["name"]) == _normalize_lookalike(name)), None)
         if similar:
             if not ask_confirm(
                     self.root, self._pal,
-                    "Похожий раздел",
-                    f"Уже есть раздел «{similar}» — на экране он выглядит точно так же, "
-                    f"как «{name}» (названия различаются только алфавитом: "
-                    "латиница или кириллица).\n\nВсё равно создать отдельный раздел?",
-                    ok_text="Создать"):
+                    self.tr("msg.section.similar.title"),
+                    self.tr("msg.section.similar_create.msg",
+                            other=similar, name=name),
+                    ok_text=self.tr("msg.btn.create"), loc=self.loc):
                 return
         new_sec = {"name": name, "notes": [], "modified": time.time()}
         self.data.append(new_sec)
         if not write_data_file(self.data):
             self.data.remove(new_sec)  # запись не удалась — раздел не создаётся
-            show_message(self.root, self._pal, "Ошибка сохранения",
-                         f"Не удалось сохранить:\n{DATA_FILE}")
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.save.msg", file=DATA_FILE),
+                         loc=self.loc)
             return
         self.refresh_sections()
         self._open_section(name)   # выбор курсора — на созданный раздел
@@ -2172,17 +2362,22 @@ class NotesApp:
     def rename_section(self):
         if not self.current_section:
             return
-        new = ask_name(self.root, self._pal, "Переименовать", "Новое название:",
-                       initial=self.current_section)
+        new = ask_name(self.root, self._pal,
+                       self.tr("msg.btn.rename"),
+                       self.tr("msg.section.rename"),
+                       initial=self.current_section, loc=self.loc)
         if not new or new == self.current_section:
             return
         if not new.strip():
-            show_message(self.root, self._pal, "Недопустимое имя",
-                         "Имя не может состоять только из пробелов.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.invalid_name.title"),
+                         self.tr("msg.invalid_name.msg"), loc=self.loc)
             return
         if self.get_section(new):
-            show_message(self.root, self._pal, "Есть такое",
-                         f"Раздел «{new}» уже существует.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.duplicate.title"),
+                         self.tr("msg.section.exists.msg", name=new),
+                         loc=self.loc)
             return
         similar = next((s["name"] for s in self.data
                         if s["name"] != self.current_section
@@ -2190,10 +2385,10 @@ class NotesApp:
         if similar:
             if not ask_confirm(
                     self.root, self._pal,
-                    "Похожий раздел",
-                    f"Есть раздел «{similar}», который на экране выглядит как «{new}» "
-                    "(отличаются только алфавитом). Всё равно переименовать?",
-                    ok_text="Переименовать"):
+                    self.tr("msg.section.similar.title"),
+                    self.tr("msg.section.similar_rename.msg",
+                            other=similar, name=new),
+                    ok_text=self.tr("msg.btn.rename"), loc=self.loc):
                 return
         sec = self.get_section(self.current_section)
         old_name, old_modified = sec["name"], sec["modified"]
@@ -2201,8 +2396,10 @@ class NotesApp:
         sec["modified"] = time.time()
         if not write_data_file(self.data):
             sec["name"], sec["modified"] = old_name, old_modified  # имя возвращается
-            show_message(self.root, self._pal, "Ошибка сохранения",
-                         f"Переименование не выполнено:\n{DATA_FILE}")
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.note.rename_fail.msg", file=DATA_FILE),
+                         loc=self.loc)
             return
         self.current_section = new
         self.refresh_sections()
@@ -2214,15 +2411,19 @@ class NotesApp:
     def delete_section(self):
         if not self.current_section:
             return
-        if not ask_delete(self.root, self._pal, f"Удалить раздел «{self.current_section}» "
-                           "со всеми заметками?"):
+        if not ask_delete(self.root, self._pal,
+                          self.tr("msg.section.delete_question.msg",
+                                  name=self.current_section),
+                          loc=self.loc):
             return
         old_data = self.data
         self.data = [s for s in self.data if s["name"] != self.current_section]
         if not write_data_file(self.data):
             self.data = old_data   # запись не удалась — раздел возвращается
-            show_message(self.root, self._pal, "Ошибка сохранения",
-                         f"Раздел не удалён — не записан файл:\n{DATA_FILE}")
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.section.delete_fail.msg", file=DATA_FILE),
+                         loc=self.loc)
             return
         self.current_section = None
         self.current_note = None
@@ -2423,14 +2624,16 @@ class NotesApp:
         return search_normalize(s)
 
     def _search_set_placeholder(self):
-        """Пустому полю возвращает подсказку «Поиск…» серым."""
+        """Пустому полю возвращает подсказку «Поиск…» серым. v58, шаг 3А:
+        текст подсказки берётся из self.search_placeholder (ключ
+        ui.search.placeholder, переводится при смене языка)."""
         if not self.search_entry.get():
-            self.search_entry.insert(0, SEARCH_PLACEHOLDER)
+            self.search_entry.insert(0, self.search_placeholder)
             self.search_entry.config(fg=self._pal["placeholder"])
 
     def _search_drop_placeholder(self, _=None):
         """Убирает подсказку, если она показана, и возвращает чёрный цвет."""
-        if self.search_entry.get() == SEARCH_PLACEHOLDER:
+        if self.search_entry.get() == self.search_placeholder:
             self.search_entry.delete(0, "end")
             self.search_entry.config(fg=self._pal["search_entry_fg"])
 
@@ -2441,7 +2644,7 @@ class NotesApp:
 
     def _on_search_changed(self, _=None):
         q = self.search_entry.get()
-        if q == SEARCH_PLACEHOLDER:
+        if q == self.search_placeholder:
             q = ""  # в поле подсказка — запрос пустой
         if q == self.search_query:
             if not q:
@@ -2615,7 +2818,8 @@ class NotesApp:
         self._search_results = sec_hits + title_hits + text_hits
         for sec_name, title in self._search_results:
             if title == SEARCH_SECTION_TITLE:
-                self.note_list.insert("end", f"📁 [Раздел] {sec_name}")
+                self.note_list.insert(
+                    "end", self.tr("ui.search.section_hit", name=sec_name))
             elif sec_name == self.current_section:
                 self.note_list.insert("end", f"📄 {title}")
             else:
@@ -2664,13 +2868,14 @@ class NotesApp:
         при активном поиске, обычный «Заметки» без поиска. Заголовок тянется
         во всю ширину колонки, поэтому счётчику нечего сжимать."""
         if not self.search_query:
-            self.notes_header.config(text="Заметки")
+            self.notes_header.config(text=self.tr("ui.col.notes"))
             return
         total = sum(len(s["notes"]) for s in self.data)
         # считаем только заметки: записи-разделы в счётчике «Заметки» не участвуют
         found = sum(1 for _, title in self._search_results
                     if title != SEARCH_SECTION_TITLE)
-        self.notes_header.config(text=f"Заметки · {found} из {total}")
+        self.notes_header.config(
+            text=self.tr("ui.search.counter", found=found, total=total))
 
     def _open_search_result(self, sec_name, title):
         """Открывает результат поиска: заметку или раздел.
@@ -2823,7 +3028,9 @@ class NotesApp:
             # сравнение через prettify_urls_cached (кэш): ссылки показываются
             # расшифрованными, но сама расшифровка ещё не считается правкой
             if note is not None and self.editor.get("1.0", "end-1c") != prettify_urls_cached(note["text"]):
-                self.status.config(text=f"{self.current_section} → {self.current_note}  •  изменено")
+                self.status.config(text=self.tr(
+                    "status.note_modified",
+                    section=self.current_section, note=self.current_note))
                 # статистика «Популярной»: одна правка на сессию (запуск)
                 key = (self.current_section, self.current_note)
                 if key not in self._edit_session_done:
@@ -2899,7 +3106,7 @@ class NotesApp:
             self.start_sync()
             return
         if self._merge_dialog_open:
-            self._set_banner("Идёт слияние — выгрузка после решения", "yellow")
+            self._banner_tr("banner.merge_dialog", "yellow")
             return
         if not self.editing_allowed and not self.sync_running:
             # редактор заблокирован вне идущей синхронизации (старт не удался):
@@ -2908,11 +3115,10 @@ class NotesApp:
             self.start_sync()
             return
         if self.sync_running:
-            self._set_banner("Синхронизация уже идёт — подожду…", "yellow")
+            self._banner_tr("banner.sync_running", "yellow")
             return
         if not read_token():
-            self._set_banner("Яндекс Диск не подключён — выгружать некуда "
-                             "(Опции → Синхронизация)", "red")
+            self._banner_tr("banner.no_token_push", "red")
             return
         if self.current_section and self.current_note:
             self._write_note_if_changed()
@@ -2928,39 +3134,46 @@ class NotesApp:
 
     def add_note(self):
         if not self.current_section:
-            show_message(self.root, self._pal, "Сначала раздел",
-                         "Выберите или создайте раздел.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.need_section.title"),
+                         self.tr("msg.need_section.msg"), loc=self.loc)
             return
         self.save_note()  # фиксируем правки текущей заметки до любых действий
-        title = ask_name(self.root, self._pal, "Новая заметка", "Заголовок заметки:")
+        title = ask_name(self.root, self._pal,
+                         self.tr("msg.note.new"),
+                         self.tr("msg.note.prompt"), loc=self.loc)
         if not title:
             return
         if not title.strip():
-            show_message(self.root, self._pal, "Недопустимое имя",
-                         "Имя не может состоять только из пробелов.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.invalid_name.title"),
+                         self.tr("msg.invalid_name.msg"), loc=self.loc)
             return
         sec = self.get_section(self.current_section)
         if any(n["title"] == title for n in sec["notes"]):
-            show_message(self.root, self._pal, "Есть такое",
-                         f"Заметка «{title}» уже есть в этом разделе.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.duplicate.title"),
+                         self.tr("msg.note.exists_in_section.msg", name=title),
+                         loc=self.loc)
             return
         similar = next((n["title"] for n in sec["notes"]
                         if _normalize_lookalike(n["title"]) == _normalize_lookalike(title)), None)
         if similar:
             if not ask_confirm(
                     self.root, self._pal,
-                    "Похожая заметка",
-                    f"В этом разделе уже есть заметка «{similar}» — на экране она выглядит "
-                    f"точно так же, как «{title}» (названия различаются только алфавитом: "
-                    "латиница или кириллица).\n\nВсё равно создать отдельную заметку?",
-                    ok_text="Создать"):
+                    self.tr("msg.note.similar.title"),
+                    self.tr("msg.note.similar_create.msg",
+                            other=similar, name=title),
+                    ok_text=self.tr("msg.btn.create"), loc=self.loc):
                 return
         new_note = {"title": title, "text": "", "modified": time.time()}
         sec["notes"].append(new_note)
         if not write_data_file(self.data):
             sec["notes"].remove(new_note)  # запись не удалась — заметка не создаётся
-            show_message(self.root, self._pal, "Ошибка сохранения",
-                         f"Не удалось сохранить:\n{DATA_FILE}")
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.save.msg", file=DATA_FILE),
+                         loc=self.loc)
             return
         self.refresh_notes()
         self._select_note_in_list(self.current_section, title)
@@ -2975,18 +3188,23 @@ class NotesApp:
         if not self.current_section or not self.current_note:
             return
         self.save_note()
-        new = ask_name(self.root, self._pal, "Переименовать", "Новый заголовок:",
-                       initial=self.current_note)
+        new = ask_name(self.root, self._pal,
+                       self.tr("msg.btn.rename"),
+                       self.tr("msg.note.rename"),
+                       initial=self.current_note, loc=self.loc)
         if not new or new == self.current_note:
             return
         if not new.strip():
-            show_message(self.root, self._pal, "Недопустимое имя",
-                         "Имя не может состоять только из пробелов.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.invalid_name.title"),
+                         self.tr("msg.invalid_name.msg"), loc=self.loc)
             return
         sec = self.get_section(self.current_section)
         if any(n["title"] == new for n in sec["notes"]):
-            show_message(self.root, self._pal, "Есть такое",
-                         f"Заметка «{new}» уже есть.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.duplicate.title"),
+                         self.tr("msg.note.exists.msg", name=new),
+                         loc=self.loc)
             return
         similar = next((n["title"] for n in sec["notes"]
                         if n["title"] != self.current_note
@@ -2994,10 +3212,10 @@ class NotesApp:
         if similar:
             if not ask_confirm(
                     self.root, self._pal,
-                    "Похожая заметка",
-                    f"Есть заметка «{similar}», которая на экране выглядит как «{new}» "
-                    "(отличаются только алфавитом). Всё равно переименовать?",
-                    ok_text="Переименовать"):
+                    self.tr("msg.note.similar.title"),
+                    self.tr("msg.note.similar_rename.msg",
+                            other=similar, name=new),
+                    ok_text=self.tr("msg.btn.rename"), loc=self.loc):
                 return
         note = next(n for n in sec["notes"] if n["title"] == self.current_note)
         old_title, old_modified = note["title"], note["modified"]
@@ -3005,8 +3223,10 @@ class NotesApp:
         note["modified"] = time.time()
         if not write_data_file(self.data):
             note["title"], note["modified"] = old_title, old_modified  # имя возвращается
-            show_message(self.root, self._pal, "Ошибка сохранения",
-                         f"Переименование не выполнено:\n{DATA_FILE}")
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.note.rename_fail.msg", file=DATA_FILE),
+                         loc=self.loc)
             return
         self.current_note = new
         self.refresh_notes()
@@ -3019,15 +3239,20 @@ class NotesApp:
     def delete_note(self):
         if not self.current_section or not self.current_note:
             return
-        if not ask_delete(self.root, self._pal, f"Удалить заметку «{self.current_note}»?"):
+        if not ask_delete(self.root, self._pal,
+                          self.tr("msg.note.delete_question.msg",
+                                  name=self.current_note),
+                          loc=self.loc):
             return
         sec = self.get_section(self.current_section)
         removed = [n for n in sec["notes"] if n["title"] == self.current_note]
         sec["notes"] = [n for n in sec["notes"] if n["title"] != self.current_note]
         if not write_data_file(self.data):
             sec["notes"] = removed + sec["notes"]  # запись не удалась — заметка возвращается
-            show_message(self.root, self._pal, "Ошибка сохранения",
-                         f"Заметка не удалена — не записан файл:\n{DATA_FILE}")
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.note.delete_fail.msg", file=DATA_FILE),
+                         loc=self.loc)
             return
         self._dirty_keys.discard((self.current_section, self.current_note))
         self.current_note = None
@@ -3046,15 +3271,14 @@ class NotesApp:
         if reason.startswith("нет связи"):
             # сбой связи: авто-повтор каждые 3 секунды, тихо (без вспышек);
             # связь вернётся — полная сверка снимет блокировку сама
-            self._set_banner(f"Офлайн — редактирование заблокировано ({reason}); "
-                             f"связь проверяется автоматически", "red")
+            self._banner_tr("banner.offline_blocked_retry", "red", reason=reason)
             self._set_editing(False)
             self.sync_running = False
             self._schedule_startup_retry()
             return
         # прочие причины (HTTP-ошибки, повреждённый файл) сами не пройдут:
         # повтор — только по Ctrl+S / «Синхронизировать сейчас»
-        self._set_banner(f"Офлайн — редактирование заблокировано ({reason})", "red")
+        self._banner_tr("banner.offline_blocked", "red", reason=reason)
         self._set_editing(False)
         self.sync_running = False
 
@@ -3085,8 +3309,9 @@ class NotesApp:
             self.q.put(("net_ok_result", (ok, on_ok, on_fail)))
         threading.Thread(target=worker, daemon=True).start()
 
-    def _ready_banner(self, text="Синхронизировано"):
-        self._set_banner("✔ " + text, "green")
+    def _ready_banner(self, key="banner.synced_ok", **kwargs):
+        # v58, шаг 3Б: зелёный баннер из ключа локализации (с аргументами)
+        self._banner_tr(key, "green", **kwargs)
         self._set_editing(True)
         self.sync_running = False
 
@@ -3105,13 +3330,12 @@ class NotesApp:
             self._write_note_if_changed()  # 2.1: правки открытой заметки попадают в файл до сверки
         token = read_token()
         if not token:
-            self._set_banner("Яндекс Диск не подключён — редактирование заблокировано "
-                             "(Опции → Синхронизация → Подключить Яндекс Диск…)", "gray")
+            self._banner_tr("banner.no_token", "gray")
             self._set_editing(False)
             return
         self.sync_running = True
         self._set_editing(False)
-        self._set_banner("Синхронизирую…", "yellow")
+        self._banner_tr("banner.syncing", "yellow")
         threading.Thread(target=self._sync_worker, args=(token,), daemon=True).start()
 
     def _sync_worker(self, token):
@@ -3150,8 +3374,7 @@ class NotesApp:
         """Сбой выгрузки во время работы: красный баннер с причиной,
         редактор снова активен — правки лежат локально и не потеряются;
         выгрузка повторится автоматически (или по Ctrl+S)."""
-        self._set_banner(f"Нет связи с Яндекс Диском — правки сохранены локально, "
-                         f"повторю автоматически ({reason})", "red")
+        self._banner_tr("banner.push_fail", "red", reason=reason)
         self._set_editing(True)
         self.sync_running = False
         self._schedule_retry()
@@ -3208,8 +3431,8 @@ class NotesApp:
         self._pending = True
         # повторная перерисовка на каждую клавишу не нужна — только при смене
         if self.editing_allowed and not self.sync_running \
-                and self.banner.get() != "Ожидаю синхронизацию":
-            self._set_banner("Ожидаю синхронизацию", "yellow")
+                and self.banner.get() != self.tr("banner.pending"):
+            self._banner_tr("banner.pending", "yellow")
         self.schedule_push()
 
     def _recompute_pending(self):
@@ -3312,8 +3535,7 @@ class NotesApp:
         if not write_data_file(self.data):
             # файл не записан: выгружать с диска старую версию нельзя —
             # зелёный «Синхронизировано» при несохранённых данных был бы ложью
-            self._set_banner("Не удалось сохранить локально — выгрузка отменена",
-                             "red")
+            self._banner_tr("banner.local_save_failed_push", "red")
             self.sync_running = False
             self._schedule_retry()
             return
@@ -3335,7 +3557,7 @@ class NotesApp:
         # v53fix2 (B): «Выгружаю…» — только после сверки метаданных.
         # До этого — честное «Сверяю…»: при чужой версии на ЯДиске баннер
         # не будет обманывать «Выгружаю…», а сменится на «слияние».
-        self._set_banner("Сверяю с Яндекс Диском…", "yellow")  # №4: редактор остаётся активным
+        self._banner_tr("banner.checking", "yellow")  # №4: редактор остаётся активным
 
         def worker():
             # правка 04.12.2026: перед PUT — «второй GET». Чужие правки
@@ -3394,11 +3616,11 @@ class NotesApp:
             self._write_note_if_changed()
         token = read_token()
         if not token:
-            self._set_banner("Яндекс Диск не подключён — обновлять не с чего", "gray")
+            self._banner_tr("banner.no_token_pull", "gray")
             return
         self.sync_running = True
         self._set_editing(False)
-        self._set_banner("Скачиваю с Яндекс Диска…", "yellow")
+        self._banner_tr("banner.downloading", "yellow")
         threading.Thread(target=self._pull_worker, args=(token,), daemon=True).start()
 
     def _pull_worker(self, token):
@@ -3448,7 +3670,7 @@ class NotesApp:
             names_after = [s.get("name", "") for s in self.data]
             if names_after != names_before:
                 if not write_data_file(self.data):
-                    self._set_banner("Не удалось сохранить локально — обновление отменено", "red")
+                    self._banner_tr("banner.local_save_failed_pull", "red")
                     return
                 if self.current_section and not self.get_section(self.current_section):
                     # раздел, который смотрели, исчез — как после его удаления
@@ -3466,7 +3688,7 @@ class NotesApp:
                     # (IMMEDIATE_PUSH_MS), без ожидания IDLE_PUSH_MS
                     self.schedule_push(immediate=True)
                 else:
-                    self._ready_banner("Синхронизировано")
+                    self._ready_banner()
                 return
             if payload.get("upload"):
                 # локально есть заметки, которых нет на ЯДиске (или удалённая
@@ -3477,7 +3699,7 @@ class NotesApp:
                 # 10-секундной паузы IDLE_PUSH_MS
                 self.schedule_push(immediate=True)
                 return
-            self._set_banner("На Яндекс Диске нет новых заметок", "green")
+            self._banner_tr("banner.no_new", "green")
             return
         # v53fix2 (A): до открытия диалога отменяем отложенные таймеры и
         # ставим честный баннер — иначе «Выгружаю на Яндекс Диск…» от уже
@@ -3489,7 +3711,7 @@ class NotesApp:
         if self._retry_job is not None:
             self.root.after_cancel(self._retry_job)
             self._retry_job = None
-        self._set_banner("Идёт слияние — ожидаю решения", "yellow")
+        self._banner_tr("banner.merge_wait", "yellow")
         self._merge_dialog_open = True
         try:
             self._handle_merge_inner(payload, download, conflicts, deletes,
@@ -3521,42 +3743,35 @@ class NotesApp:
         del_decisions = {}
         if conflicts or del_conflicts:
             verdict = ask_summary(self.root, self._pal, n_all, len(conflicts),
-                                  len(deletes) + len(del_conflicts))
+                                  len(deletes) + len(del_conflicts),
+                                  loc=self.loc)
             if verdict == "defer":
                 self._merge_deferred = True
-                self._set_banner("Конфликт отложен — синхронизация приостановлена "
-                                 "(Опции → Синхронизация → Синхронизировать сейчас)",
-                                 "yellow")
+                self._banner_tr("banner.conflict_deferred", "yellow")
                 return
             if verdict == "each":
                 for key in conflicts:
                     choice = ask_conflict(self.root, self._pal, key,
                                           _notes_index(self.data).get(key) or {},
-                                          ri.get(key) or {})
+                                          ri.get(key) or {}, loc=self.loc)
                     if choice == "defer":
                         # «сейчас ничего не менять»: ранее выбранные решения не применяются
                         self._merge_deferred = True
-                        self._set_banner("Конфликт отложен — синхронизация приостановлена "
-                                         "(Опции → Синхронизация → Синхронизировать сейчас)",
-                                         "yellow")
+                        self._banner_tr("banner.conflict_deferred", "yellow")
                         return
                     if choice is None:  # окно закрыто крестиком — как «Отложить»
                         self._merge_deferred = True
-                        self._set_banner("Конфликт отложен — синхронизация приостановлена "
-                                         "(Опции → Синхронизация → Синхронизировать сейчас)",
-                                         "yellow")
+                        self._banner_tr("banner.conflict_deferred", "yellow")
                         return
                     decisions[key] = choice
                 for key in del_conflicts:
                     local_idx = _notes_index(self.data)
                     kind = "deleted_there" if key in local_idx else "deleted_here"
                     choice = ask_delete_conflict(self.root, self._pal, key, kind,
-                                                 ri.get(key) or {})
+                                                 ri.get(key) or {}, loc=self.loc)
                     if choice in (None, "defer"):
                         self._merge_deferred = True
-                        self._set_banner("Конфликт отложен — синхронизация приостановлена "
-                                         "(Опции → Синхронизация → Синхронизировать сейчас)",
-                                         "yellow")
+                        self._banner_tr("banner.conflict_deferred", "yellow")
                         return
                     del_decisions[key] = choice
         # «Везде оставить локальные»: для конфликтов удаления «оставить
@@ -3628,7 +3843,7 @@ class NotesApp:
         if changed or deleted:
             if not write_data_file(self.data):
                 self.data = snapshot
-                self._set_banner("Не удалось сохранить локально — обновление отменено", "red")
+                self._banner_tr("banner.local_save_failed_pull", "red")
                 return
             save_sync_info(info)
             self._refresh_cloud_texts()
@@ -3678,8 +3893,8 @@ class NotesApp:
                             or any(v in ("keep", "delete") for v in del_decisions.values())
                             or bool(self._dirty_keys) or self._struct_dirty)
             if needs_upload:
-                self._set_banner(f"Обновлено с Яндекс Диска: скачано {changed}, "
-                                 f"удалено {deleted}; ожидаю выгрузку", "yellow")
+                self._banner_tr("banner.update_downloaded", "yellow",
+                                changed=changed, deleted=deleted)
                 # v55: выбор в диалоге сделан — выгрузка практически
                 # мгновенно, без 10-секундной паузы бездействия
                 self.schedule_push(immediate=True)
@@ -3688,7 +3903,7 @@ class NotesApp:
                     # там»: локально менять нечего, но решение надо выгрузить
                     self._set_pending_state()
             else:
-                self._ready_banner("Синхронизировано (заметки обновлены с Яндекс Диска)")
+                self._ready_banner("banner.synced_pull")
         else:
             # скачанного не было (конфликты решены в пользу локальных версий).
             # В снимке выше решённые заметки помечены как «изменённые локально»:
@@ -3706,15 +3921,14 @@ class NotesApp:
             # в пользу ЯДиска, выгружать нечего — зелёный «Синхронизировано»
             if self._dirty_keys:
                 self._set_pending_state()
-                self._set_banner("Обновлено с Яндекс Диска: локальные версии сохранены; ожидаю выгрузку",
-                                 "yellow")
+                self._banner_tr("banner.update_local_kept", "yellow")
             elif payload.get("upload"):
                 # нет ни решений, ни скачивания, но локально есть заметки,
                 # которых нет на ЯДиске (или удаление при спокойном ЯДиске) —
                 # выгрузить, чтобы изменение дошло до второй машины
                 self._set_pending_state()
             else:
-                self._set_banner("Обновлено с Яндекс Диска: локальные версии сохранены", "green")
+                self._banner_tr("banner.update_local_saved", "green")
 
 
     def _handle_event(self, msg):
@@ -3746,16 +3960,24 @@ class NotesApp:
                     self._struct_dirty = True
             self._recompute_pending()
             if self._pending:
-                self._set_banner("Ожидаю синхронизацию", "yellow")
+                self._banner_tr("banner.pending", "yellow")
                 self._set_editing(True)
                 self.sync_running = False
                 self.schedule_push()
             else:
                 self._pending = False
-                self._ready_banner(payload)
+                # v58, шаг 3Б (исправление): маппинг известной строки sync.py
+                # на ключ локализации — баннер переводится при смене языка
+                payload_str = str(payload)
+                if "первая выгрузка" in payload_str:
+                    self._ready_banner("banner.synced_first")
+                else:
+                    self._ready_banner("banner.synced_ok")
+                self._set_editing(True)
+                self.sync_running = False
                 self._refresh_cloud_texts()  # выгружено всё, что было в модели
         elif kind == "upload_starting":
-            self._set_banner("Выгружаю на Яндекс Диск…", "yellow")
+            self._banner_tr("banner.uploading", "yellow")
         elif kind == "pushfail":
             # сбой выгрузки во время работы: правки сохранены локально,
             # редактор остаётся активен, выгрузка повторится автоматически
@@ -3768,7 +3990,7 @@ class NotesApp:
             # стиль, что у сводки слияния); «Отложить»/Esc/крестик — пауза без
             # изменения данных, а не «Нет» с молчаливой выгрузкой локальных
             self.sync_running = False
-            choice = ask_no_baseline(self.root, self._pal)
+            choice = ask_no_baseline(self.root, self._pal, loc=self.loc)
             if choice in ("download", "upload"):
                 self.baseline_choice = choice
                 self.start_sync()
@@ -3776,9 +3998,7 @@ class NotesApp:
                 # отложено: ни выгрузка, ни скачивание — данные не трогаем
                 self.sync_running = False
                 self._set_editing(False)
-                self._set_banner("Синхронизация отложена — выберите действие "
-                                 "в Опции → Синхронизация → Синхронизировать сейчас",
-                                 "gray")
+                self._banner_tr("banner.sync_deferred", "gray")
                 self._apply_startup()
         elif kind == "merge":
             if self._merge_dialog_open:
@@ -3786,18 +4006,20 @@ class NotesApp:
                 # sync_running, чтобы не застрять без синхронизации
                 self.sync_running = False
                 self._merge_deferred = True
-                self._set_banner("Конфликт отложен — синхронизация приостановлена "
-                                 "(Опции → Синхронизация → Синхронизировать сейчас)", "yellow")
+                self._banner_tr("banner.conflict_deferred", "yellow")
                 return
             self._handle_merge(payload)
         elif kind == "auth":
-            self._set_banner("Токен недействителен — подключите Яндекс Диск заново", "red")
+            self._banner_tr("banner.token_invalid", "red")
             self._set_editing(False)
             self.sync_running = False
-            if ask_confirm(self.root, self._pal, "Яндекс Диск",
-                           "Токен не принят сервером (истёк или отозван).\n"
-                           "Ввести новый токен сейчас?", ok_text="Ввести"):
-                connect_dialog(self.root, self._pal, self._disk_connected)
+            if ask_confirm(self.root, self._pal,
+                           self.tr("msg.disk.title"),
+                           self.tr("msg.disk.token_expired.msg"),
+                           ok_text=self.tr("msg.disk.token_ok"),
+                           loc=self.loc):
+                connect_dialog(self.root, self._pal, self._disk_connected,
+                               loc=self.loc)
         elif kind == "downloaded":
             default_ts = (os.path.getmtime(DATA_FILE) if os.path.exists(DATA_FILE)
                           else time.time())
@@ -3818,7 +4040,7 @@ class NotesApp:
             self._dirty_keys.clear()
             self._struct_dirty = False
             self._pending = False  # 2.4: скачанное не надо выгружать (v52: сброс учётных наборов)
-            self._ready_banner("Синхронизировано (заметки обновлены с Яндекс Диска)")
+            self._ready_banner("banner.synced_pull")
         elif kind == "net_ok_result":
             ok, on_ok, on_fail = payload   # ответ фоновой проверки связи (№5)
             if ok and on_ok:
@@ -3831,10 +4053,9 @@ class NotesApp:
             # v55 (баг 2): пустая локальная база — честный баннер, а не
             # «скачиваю заметки» о непонятно чём
             if not self.data:
-                self._set_banner("Локальные заметки отсутствуют — загружаю "
-                                 "базу с Яндекс Диска…", "yellow")
+                self._banner_tr("banner.download_empty_local", "yellow")
             else:
-                self._set_banner("Скачиваю заметки с Яндекс Диска…", "yellow")
+                self._banner_tr("banner.download_notes", "yellow")
             threading.Thread(target=lambda: self.q.put(
                 self._do_download(read_token(), payload)), daemon=True).start()
         elif kind == "conflict":
@@ -3853,7 +4074,7 @@ class NotesApp:
                 self._struct_dirty = True   # v53 (G3): структурная правка не потеряна
                 self._push_struct = False
             self._apply_startup()  # пока идёт слияние — заметку можно открыть
-            self._set_banner("Обе версии изменены — объединяю заметки…", "yellow")
+            self._banner_tr("banner.merge_conflict", "yellow")
             threading.Thread(target=lambda: self._pull_worker(read_token()),
                              daemon=True).start()
         if kind == "ready" and self._retry_job is not None:
@@ -3868,7 +4089,8 @@ class NotesApp:
         """Обёртка для меню «Опции → Синхронизация»: открывает диалог
         ввода OAuth-токена из dialogs.py (шаг 4). Палитра берётся из
         активной темы так же, как в других вызовах диалогов."""
-        connect_dialog(self.root, self._pal, self._disk_connected)
+        connect_dialog(self.root, self._pal, self._disk_connected,
+                       loc=self.loc)
 
     def _disk_connected(self):
         """Callback для dialogs.py (шаг 4): токен сохранён успешно —
@@ -3879,15 +4101,15 @@ class NotesApp:
     def disconnect_disk(self):
         # v55: собственный диалог вместо системного messagebox — единый
         # стиль с остальными окнами (тема, Esc/Enter, иконка)
-        if not ask_confirm(self.root, self._pal, "Отключение Яндекс Диска",
-                           "Отключить Яндекс Диск? Заметки останутся локально, "
-                           "но редактирование будет заблокировано до повторного "
-                           "подключения.", ok_text="Отключить"):
+        if not ask_confirm(self.root, self._pal,
+                           self.tr("msg.disconnect.title"),
+                           self.tr("msg.disconnect.msg"),
+                           ok_text=self.tr("msg.disconnect.ok"),
+                           loc=self.loc):
             return
         remove_credentials()   # storage.py: удалить токен и состояние синхронизации
         self._set_editing(False)
-        self._set_banner("Яндекс Диск не подключён — редактирование заблокировано "
-                         "(Опции → Синхронизация → Подключить Яндекс Диск…)", "gray")
+        self._banner_tr("banner.no_token", "gray")
 
     # ---------- завершение ----------
 
@@ -3925,15 +4147,16 @@ class NotesApp:
         self._write_note_if_changed()
         self._recompute_pending()  # v55: _pending по факту _dirty_keys/_struct_dirty
         if not write_data_file(self.data):
-            show_message(self.root, self._pal, "Сохранение",
-                         "Не удалось записать notes_data.json — правки этого сеанса не сохранятся на диске.")
+            show_message(self.root, self._pal,
+                         self.tr("msg.close_save.title"),
+                         self.tr("msg.close_save.msg"), loc=self.loc)
         token = read_token()
         if not token or not self._pending:
             self._final_destroy()              # выгружать нечего — закрываемся сразу (иконка трея уничтожается, v56)
             return
         # есть несохранённые изменения: честный баннер ДО начала блокирующей выгрузки
         self._set_editing(False)               # редактор сереет, как при обычной синхронизации
-        self._set_banner("Выгружаю на Яндекс Диск…", "yellow")
+        self._banner_tr("banner.uploading", "yellow")
         self.root.update()                     # принудительная перерисовка до блокировки потока
         # правка 04.12.2026: при закрытии чужие правки на ЯДиске не затираем.
         # Перед PUT сверяем метаданные ЯДиска: файл там менялся — выгрузку
@@ -3945,8 +4168,7 @@ class NotesApp:
         except Exception:
             state = "error"
         if state == "changed":
-            self._set_banner("На ЯДиске есть чужие правки — не затираю их; "
-                             "конфликт разрешится при следующем запуске", "yellow")
+            self._banner_tr("banner.remote_changed", "yellow")
             self.root.update()
             self.root.after(2500, self._final_destroy)   # время прочитать пояснение (иконка трея уничтожится, v56)
             return
@@ -3960,12 +4182,11 @@ class NotesApp:
             self._dirty_keys.clear()
             self._struct_dirty = False
             self._pending = False
-            self._set_banner("✔ Синхронизировано", "green")
+            self._banner_tr("banner.synced_ok", "green")
             self.root.update()
             self.root.after(1000, self._final_destroy)   # секунда на прочитать — и закрылись (иконка трея уничтожится, v56)
         else:
-            self._set_banner("Не удалось выгрузить — заметки сохранены локально "
-                             "и досинхронизируются при следующем запуске", "red")
+            self._banner_tr("banner.exit_upload_fail", "red")
             self.root.update()
             self.root.after(2500, self._final_destroy)   # время прочитать пояснение (иконка трея уничтожится, v56)
 

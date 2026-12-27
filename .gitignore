@@ -231,6 +231,8 @@ app_settings.json
 notes_data.json
 notes_sync.json
 yd_token.json
+localization.json
+localization.json.bak
 *.bak*
 !NotesPPK.spec
 
