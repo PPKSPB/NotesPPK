@@ -14,8 +14,8 @@ import sys
 
 # ---------- версия приложения ----------
 
-APP_VERSION = "v58"
-APP_RELEASE_DATE = "27.12.2026"
+APP_VERSION = "v59"
+APP_RELEASE_DATE = "28.12.2026"
 
 # Данные для окна «О программе» (единый источник — этот файл)
 APP_AUTHOR = "Peter Porai-Koshits"
@@ -73,7 +73,7 @@ def get_data_dir() -> str:
 
 # v57: константы каталогов (единый источник — функции выше).
 BASE_DIR = get_base_dir()
-_BASE_DIR = BASE_DIR  # совместимость со старыми импортами (_BASE_DIR в note_app_v58.py)
+_BASE_DIR = BASE_DIR  # совместимость со старыми импортами (_BASE_DIR в note_app_v59.py)
 RESOURCE_DIR = get_resource_dir()
 IS_PORTABLE = os.path.isfile(os.path.join(BASE_DIR, "portable.flag"))
 DATA_DIR = get_data_dir()
@@ -107,9 +107,40 @@ ICON_FILE = resource_path("totoro.ico")
 # ---------- Яндекс Диск ----------
 
 REMOTE_DIR = "/NotesPPK"
-REMOTE_PATH = REMOTE_DIR + "/notes_data.json"
+REMOTE_FILENAME = "notes_data.json"  # имя открытого файла заметок на облаке
+REMOTE_PATH = REMOTE_DIR + "/" + REMOTE_FILENAME
 API_ROOT = "https://cloud-api.yandex.net/v1/disk"
 REQUEST_TIMEOUT = 10  # секунд на любой сетевой запрос
+
+# ---------- облачные провайдеры (шаг 1.1) ----------
+
+PROVIDER_YANDEX = "yandex"          # Яндекс Диск (базовый провайдер)
+PROVIDER_GDRIVE = "gdrive"          # Google Drive (подготовка)
+DEFAULT_CLOUD_PROVIDER = PROVIDER_YANDEX  # провайдер по умолчанию
+GDRIVE_TOKEN_FILE = os.path.join(DATA_DIR, "gdrive_token.json")
+# Шаг 3.4a: раздельные файлы состояния синхронизации по провайдерам —
+# у Яндекс Диска остаётся notes_sync.json (обратная совместимость),
+# у Google Drive — собственный notes_sync_gdrive.json
+GDRIVE_SYNC_FILE = os.path.join(DATA_DIR, "notes_sync_gdrive.json")
+
+# ---------- E2E-шифрование заметок (шаг 4.1) ----------
+
+E2E_MAGIC = b"NPPK1"                  # сигнатура зашифрованного блока
+E2E_PBKDF2_ITERS = 200000             # итерации PBKDF2-HMAC-SHA256
+E2E_REMOTE_FILENAME = "notes_data.enc"  # имя шифртекста на облаке
+E2E_REMOTE_PATH = f"{REMOTE_DIR}/{E2E_REMOTE_FILENAME}"  # путь на ЯДиске
+E2E_KEY_FILE = os.path.join(DATA_DIR, "e2e_key.json")  # мастер-пароль (DPAPI)
+
+# ---------- Google Drive API и OAuth 2.0 (шаг 2.1) ----------
+
+GDRIVE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GDRIVE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GDRIVE_API_ROOT = "https://www.googleapis.com/drive/v3"
+GDRIVE_UPLOAD_ROOT = "https://www.googleapis.com/upload/drive/v3"
+GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+GDRIVE_REMOTE_FILENAME = "notes_data.json"
+GDRIVE_CLIENT_ID = ""        # OAuth Client ID (заполнить из консоли Google Cloud)
+GDRIVE_CLIENT_SECRET = ""    # OAuth Client Secret (заполнить из консоли Google Cloud)
 
 # ---------- поле поиска ----------
 

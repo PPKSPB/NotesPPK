@@ -4,6 +4,15 @@
 Что строим и что не строим — в SPEC.md. Полная история версий —
 в CHANGELOG.md.
 
+Обновлён: 28.12.2026 — v59 закрыта: мультиоблако — интерфейс
+CloudProvider, YandexDiskProvider (100% обратная совместимость) и
+GoogleDriveProvider в скрытой папке appDataFolder; OAuth 2.0 PKCE
+S256 через локальный HTTP-сервер на 127.0.0.1 (модуль gdrive_oauth.py);
+опциональное E2E-шифрование облака формата NPPK1 (модуль e2e_crypto.py);
+переключение провайдера на лету; пункт «Выход» в меню «Опции».
+Точка входа — note_app_v59.py. Структура из 9 модулей.
+Полная история версий v06–v59 — в CHANGELOG.md.
+
 Обновлён: 27.12.2026 — v58 закрыта: локализация — модуль
 localization.py (LocalizationManager, localization.json в DATA_DIR с
 резервной копией .bak и диалогом восстановления, автоопределение языка
@@ -14,11 +23,36 @@ Windows. Полная история версий v06–v58 — в CHANGELOG.md.
 
 ## Статус
 
-- **Текущая версия: v58 (закрыта, дата релиза 27.12.2026).**
-  Модульная структура из 7 модулей:
-  config.py, storage.py, sync.py, localization.py, dialogs.py,
-  win_integration.py, note_app_v58.py (точка входа);
-  APP_VERSION = «v58» в config.py.
+- **Текущая версия: v59 (закрыта, дата релиза 28.12.2026).**
+  Модульная структура из 9 модулей:
+  config.py, storage.py, sync.py, localization.py, gdrive_oauth.py,
+  e2e_crypto.py, dialogs.py, win_integration.py,
+  note_app_v59.py (точка входа);
+  APP_VERSION = «v59» в config.py.
+- **Мультиоблако (v59):** интерфейс CloudProvider и выделение
+  YandexDiskProvider (100% обратная совместимость с yd_token.json и
+  /NotesPPK/notes_data.json на ЯДиске); GoogleDriveProvider — файл
+  notes_data.json в скрытой папке appDataFolder, конфликт версий
+  эмулируется сверкой etag до выгрузки; OAuth 2.0 PKCE (S256) через
+  одноразовый локальный HTTP-сервер на 127.0.0.1 (gdrive_oauth.py,
+  чистый stdlib), автообновление access_token по refresh_token,
+  DPAPI-защита gdrive_token.json; выбор облака в мастере первого
+  запуска и переключение на лету в меню «Опции → Синхронизация»
+  (с подтверждением и опциональной очисткой данных прежнего облака);
+  раздельные файлы состояния синхронизации: notes_sync.json
+  (Яндекс.Диск) и notes_sync_gdrive.json (Google Drive).
+- **E2E-шифрование облака (v59):** модуль e2e_crypto.py (чистый stdlib),
+  бинарный формат NPPK1 (Encrypt-then-MAC): магия (5) | salt (16) |
+  nonce (16) | шифротекст | tag (32); вывод ключей
+  PBKDF2-HMAC-SHA256, 200 000 итераций (enc_key 32 + mac_key 32),
+  шифрование keystream-XOR на HMAC-SHA256 (CTR); шифртекст
+  notes_data.enc в облаке; мастер-пароль под защитой Windows DPAPI
+  (e2e_key.json); диалоги настройки (e2e_setup_dialog) и
+  разблокировки (e2e_unlock_dialog); 100% совместимо с javax.crypto
+  на Android 11.
+- **Меню «Опции» (v59):** пункт «Выход» внизу меню — удобный выход при
+  активной опции «Закрывать в трей» (штатный метод _quit_app, тот же,
+  что у пункта «Выход» в меню трея).
 - **Локализация (v58):** модуль localization.py (уровень L2) —
   LocalizationManager; localization.json хранится в DATA_DIR
   (%LOCALAPPDATA%\NotesPPK, в портативном режиме — рядом с программой)
@@ -93,7 +127,7 @@ Windows. Полная история версий v06–v58 — в CHANGELOG.md.
   умные автоскроллбары; выравнивание рамок и отступов.
 - **Тесты пройдены:** CheckList_v55.txt — на двух папках, все пункты
   «ок». Компиляция всех 6 модулей — «ок» (py_compile).
-- Полная хронология версий v06–v58 — в **CHANGELOG.md**.
+- Полная хронология версий v06–v59 — в **CHANGELOG.md**.
 
 ## Стек и правила
 
@@ -113,8 +147,16 @@ Windows. Полная история версий v06–v58 — в CHANGELOG.md.
   - `notes_sync.json` — служебное состояние синхронизации (в том числе
     notes_baseline, sections_baseline, remote_etag);
   - `yd_token.json` — OAuth-токен Яндекс Диска (шифруется Windows DPAPI,
-    формат «DPAPI1:» + base64).
-- На ЯДиске: `/NotesPPK/notes_data.json`.
+    формат «DPAPI1:» + base64);
+  - `gdrive_token.json` (v59) — bundle OAuth-токенов Google Drive
+    (шифруется Windows DPAPI);
+  - `notes_sync_gdrive.json` (v59) — состояние синхронизации Google
+    Drive (раздельно от notes_sync.json у Яндекс Диска);
+  - `e2e_key.json` (v59) — мастер-пароль E2E-шифрования (шифруется
+    Windows DPAPI).
+- На ЯДиске: `/NotesPPK/notes_data.json` (или `/NotesPPK/notes_data.enc`
+  при включённом E2E-шифровании); на Google Drive — notes_data.json /
+  notes_data.enc в скрытой папке appDataFolder.
 - Все сетевые вызовы — в фоновом потоке, интерфейс обновляется через
   очередь событий; таймаут любого запроса 10 с (REQUEST_TIMEOUT).
 - Комментарии в коде — по-русски, объясняют «почему», а не «что».

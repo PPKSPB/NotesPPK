@@ -16,6 +16,13 @@ ETag ответа) — HTTP 412/409 трактуются как обнаруже
 экспоненциальный бэкофф на HTTP 429 (2 → 4 → 8 с, учитывается
 Retry-After, не более 3 повторов).
 
+Шаг 1.2: сетевая логика Яндекс Диска перенесена в класс YandexDiskProvider
+(база — CloudProvider, реестр — _PROVIDERS). Публичные функции (net_ok,
+do_download, remote_state_for_put, do_upload, run_start_sync, run_pull,
+run_push) получили в конце необязательный параметр provider (по умолчанию
+get_active_provider()). Сериализация/парсинг JSON, логика слияния и
+состояние синхронизации остаются в модуле поверх сырых байтов провайдера.
+
 Ограничения импорта: только стандартная библиотека (json, os, socket,
 time, urllib), config.py (уровень L0) и storage.py (уровень L1).
 Импорт tkinter и любые прямые вызовы интерфейса (окна, диалоги,
@@ -49,12 +56,23 @@ import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Уровень L0 — константы и пути; уровень L1 — локальная файловая/JSON-логика.
-from config import DATA_FILE, REMOTE_DIR, REMOTE_PATH, API_ROOT, REQUEST_TIMEOUT
+from config import (DATA_FILE, REMOTE_DIR, REMOTE_PATH, API_ROOT,
+                    REQUEST_TIMEOUT, PROVIDER_YANDEX, PROVIDER_GDRIVE,
+                    GDRIVE_API_ROOT, GDRIVE_UPLOAD_ROOT, GDRIVE_REMOTE_FILENAME,
+                    E2E_REMOTE_FILENAME, E2E_REMOTE_PATH)
 from storage import (
     daily_snapshot, rotate_data_backups,
-    load_sync_info, save_sync_info,
+    load_sync_info, save_sync_info, read_token,
     _iter_sections, _notes_index, _base_key,
+    get_cloud_provider_id,
+    is_e2e_enabled, set_e2e_enabled, read_e2e_password,
 )
+# Шаг 4.2: прозрачное E2E-шифрование NPPK1 (шифруем на выгрузке, расшифровываем
+# при скачивании; мастер-пароль хранит storage.py за DPAPI).
+from e2e_crypto import is_encrypted_blob, encrypt_bytes, decrypt_bytes
+# Шаг 2.3: токены Google Drive хранятся в DPAPI-хранилище (gdrive_token.json),
+# актуальный access_token выдаёт gdrive_oauth.get_valid_access_token().
+from gdrive_oauth import get_valid_access_token
 
 # Событие для UI-очереди: (имя события, полезная нагрузка).
 Event = Tuple[str, Any]
@@ -167,21 +185,6 @@ def _q(path: str) -> str:
     return urllib.parse.quote(path)
 
 
-def net_ok() -> bool:
-    """Дешёвая проверка связи: не тратить запросы API, пока сеть недоступна."""
-    try:
-        socket.create_connection(("cloud-api.yandex.net", 443), timeout=3).close()
-        return True
-    except OSError:
-        return False
-
-
-def _meta_url() -> str:
-    """URL метаданных файла на ЯДиске: дата изменения и md5 (v55 Б: контрольная
-    сумма служит ETag для защиты выгрузки заголовком If-Match)."""
-    return f"{API_ROOT}/resources?path={_q(REMOTE_PATH)}&fields=modified,md5"
-
-
 def _extract_etag(meta: Any) -> str:
     """Актуальный ETag файла из JSON-метаданных (v55 Б): поле etag, иначе
     md5, иначе revision; ничего не найдено — пустая строка."""
@@ -203,6 +206,606 @@ def _header_etag(headers: Optional[Dict[str, str]]) -> str:
         if str(name).lower() == "etag" and value:
             return str(value).strip('"')
     return ""
+
+
+# ---------- облачные провайдеры (шаг 1.2) ----------
+
+class CloudProvider:
+    """Базовый класс облачного провайдера — транспортный слой sync.py.
+
+    Провайдер занимается только сетевой частью: получает токен и возвращает
+    статусы/байты/ETag значениями. Сериализация JSON, логика слияния и
+    состояние синхронизации (notes_sync.json) остаются в публичных функциях
+    sync.py поверх методов провайдера."""
+
+    provider_id: str = ""
+
+    def net_ok(self) -> bool:
+        """Дешёвая проверка связи с сервером провайдера."""
+        raise NotImplementedError
+
+    def get_meta(self, token: Optional[str],
+                 timeout: float = REQUEST_TIMEOUT) -> Tuple[str, str, str]:
+        """Метаданные файла. Возвращает (state, etag, modified), где state:
+          "ok"         — метаданные получены (HTTP 200);
+          "auth"       — токен не принят сервером (HTTP 401);
+          "not_found"  — файла ещё нет (HTTP 404);
+          "no_net"     — нет связи;
+          "error:CODE" — иная ошибка сервера (CODE — HTTP-статус).
+        """
+        raise NotImplementedError
+
+    def download_bytes(self, token: Optional[str],
+                       timeout: float = REQUEST_TIMEOUT
+                       ) -> Tuple[str, Optional[bytes], str]:
+        """Скачивание сырых байтов файла. Возвращает (state, raw_bytes, etag):
+          "ok"        — байты получены;
+          "no_net"    — нет связи (на любом шаге);
+          "http:CODE" — сервер вернул иной статус.
+        """
+        raise NotImplementedError
+
+    def upload_bytes(self, token: Optional[str], payload: bytes,
+                     remote_etag: Optional[str] = None,
+                     first_time: bool = False,
+                     timeout: float = REQUEST_TIMEOUT,
+                     quick: bool = False) -> Tuple[bool, str]:
+        """Выгрузка байтов файла. Возвращает (ok, new_etag_or_err): при успехе
+        — новый ETag (может быть пустым), при ошибке — текст причины.
+        Отклонение по If-Match (HTTP 412/409) — исключение RemoteChanged.
+        quick=True — одна попытка без пауз (закрытие окна, выключение ПК).
+        """
+        raise NotImplementedError
+
+    def delete_remote(self, token: Optional[str],
+                      timeout: float = REQUEST_TIMEOUT,
+                      filename: Optional[str] = None) -> Tuple[bool, str]:
+        """Удаление файла заметок из облака (шаг 3.4a). filename передан —
+        удаляется только он; filename=None — и обычный файл, и шифртекст
+        .enc (шаг 4.2: очистка облака зачищает данные полностью).
+        Возвращает (True, "") при успешном удалении или если файла уже нет
+        в облаке; (False, текст_ошибки) при сбое сети/сервера."""
+        raise NotImplementedError
+
+
+class YandexDiskProvider(CloudProvider):
+    """Яндекс Диск: вся сетевая логика прежней версии sync.py — метаданные,
+    ссылка на скачивание, выгрузка с If-Match и бэкоффом, создание папки."""
+
+    provider_id = PROVIDER_YANDEX
+    HOST = "cloud-api.yandex.net"  # хост дешёвой проверки связи (net_ok)
+
+    def net_ok(self) -> bool:
+        try:
+            socket.create_connection((self.HOST, 443), timeout=3).close()
+            return True
+        except OSError:
+            return False
+
+    def _meta_url(self, path: str = REMOTE_PATH) -> str:
+        """URL метаданных файла на ЯДиске: дата изменения и md5 (v55 Б:
+        контрольная сумма служит ETag для защиты выгрузки If-Match)."""
+        return f"{API_ROOT}/resources?path={_q(path)}&fields=modified,md5"
+
+    def _meta_for(self, token: Optional[str], path: str, timeout: float
+                  ) -> Tuple[str, str, str]:
+        """get_meta для конкретного пути (обычный REMOTE_PATH или шифртекст
+        E2E_REMOTE_PATH) — состояния по контракту CloudProvider."""
+        try:
+            status, meta = api_json(token, "GET", self._meta_url(path),
+                                    timeout=timeout)
+        except Exception:
+            return "error", "", ""
+        if status is None:
+            return "no_net", "", ""
+        if status == 401:
+            return "auth", "", ""
+        if status == 404:
+            return "not_found", "", ""
+        if status != 200 or not meta:
+            return f"error:{status}", "", ""
+        return "ok", _extract_etag(meta), str(meta.get("modified", "") or "")
+
+    def get_meta(self, token: Optional[str],
+                 timeout: float = REQUEST_TIMEOUT) -> Tuple[str, str, str]:
+        """Метаданные активного файла (шаг 4.2): сначала проверяется
+        шифртекст notes_data.enc — если он есть в облаке, его метаданные
+        и возвращаются; нет связи/авторизации — состояние возвращается
+        сразу; файла .enc нет — проверяется обычный notes_data.json."""
+        state, etag, modified = self._meta_for(token, E2E_REMOTE_PATH, timeout)
+        if state in ("ok", "no_net", "auth"):
+            return state, etag, modified
+        # not_found (или иная ошибка .enc) — смотрим обычный файл
+        return self._meta_for(token, REMOTE_PATH, timeout)
+
+    def _download_for(self, token: Optional[str], path: str, timeout: float
+                      ) -> Tuple[str, Optional[bytes], str]:
+        """download_bytes для конкретного пути (обычный или шифртекст .enc)
+        — состояния по контракту CloudProvider."""
+        try:
+            status, dmeta = api_json(
+                token, "GET",
+                f"{API_ROOT}/resources/download?path={_q(path)}",
+                timeout=timeout)
+        except Exception:
+            return "no_net", None, ""
+        if status is None:
+            return "no_net", None, ""
+        if status != 200 or not dmeta or not dmeta.get("href"):
+            return f"http:{status}", None, ""
+        # v55 (Б): ETag скачанной версии — из заголовка HTTP-ответа
+        hdrs: Dict[str, str] = {}
+        st, raw = http_simple("GET", dmeta["href"], timeout=timeout,
+                              resp_headers=hdrs)
+        if st is None:
+            return "no_net", None, ""
+        if st != 200:
+            return f"http:{st}", None, ""
+        return "ok", raw, _header_etag(hdrs)
+
+    def download_bytes(self, token: Optional[str],
+                       timeout: float = REQUEST_TIMEOUT
+                       ) -> Tuple[str, Optional[bytes], str]:
+        """Скачивание активного файла (шаг 4.2): сначала шифртекст
+        notes_data.enc; нет связи/авторизации — состояние возвращается
+        сразу; .enc нет (http:404) — скачивается обычный notes_data.json."""
+        state, raw, etag = self._download_for(token, E2E_REMOTE_PATH, timeout)
+        if state in ("ok", "no_net", "auth"):
+            return state, raw, etag
+        return self._download_for(token, REMOTE_PATH, timeout)
+
+    def _ensure_remote_dir(self, token: Optional[str], timeout: float
+                           ) -> Tuple[bool, str]:
+        """Создание папки REMOTE_DIR (201 — создана, 409 — уже существует:
+        оба случая нормальные)."""
+        st, _ = api_json(token, "PUT",
+                         f"{API_ROOT}/resources?path={_q(REMOTE_DIR)}",
+                         timeout=timeout)
+        if st is None:
+            return False, "нет связи (создание папки)"
+        if st not in (201, 409):
+            return False, f"HTTP {st} при создании папки"
+        return True, ""
+
+    def upload_bytes(self, token: Optional[str], payload: bytes,
+                     remote_etag: Optional[str] = None,
+                     first_time: bool = False,
+                     timeout: float = REQUEST_TIMEOUT,
+                     quick: bool = False) -> Tuple[bool, str]:
+        to = timeout
+        if first_time:
+            ok, err = self._ensure_remote_dir(token, to)
+            if not ok:
+                return False, err
+        # Шаг 4.2: E2E включён и мастер-пароль есть в хранилище — выгружаем
+        # шифртекст notes_data.enc; иначе — обычный notes_data.json
+        use_e2e = is_e2e_enabled() and bool(read_e2e_password())
+        target_path = E2E_REMOTE_PATH if use_e2e else REMOTE_PATH
+        # запрос ссылки выгрузки (3 попытки при сбое сервера/связи)
+        status, umeta = None, None
+        for attempt in range(3):
+            status, umeta = api_json(
+                token, "GET",
+                f"{API_ROOT}/resources/upload?path={_q(target_path)}&overwrite=true",
+                timeout=to)
+            if status is None or status >= 500:
+                if attempt < 2 and not quick:
+                    time.sleep(2)          # сбой сервера/связи — повтор через 2 с
+                    continue
+                if status is None:
+                    return False, "нет связи (запрос ссылки выгрузки)"
+                return False, f"Ошибка сервера Яндекса (HTTP {status}) — повтор не помог"
+            break
+        if status == 404:
+            # папку снесли — создадим и повторим запрос ссылки
+            ok, err = self._ensure_remote_dir(token, to)
+            if not ok:
+                return False, err
+            status, umeta = api_json(
+                token, "GET",
+                f"{API_ROOT}/resources/upload?path={_q(target_path)}&overwrite=true",
+                timeout=to)
+        if status != 200 or not umeta or not umeta.get("href"):
+            return False, f"HTTP {status} при получении ссылки выгрузки"
+        # v55 (Б): If-Match с известным ETag — защита от гонки «второго GET»;
+        # ETag неизвестен — заголовок просто не ставится
+        known_etag = remote_etag or ""
+        put_headers = {"If-Match": known_etag} if known_etag else None
+        st = None
+        for attempt in range(3):
+            st, _ = http_simple("PUT", umeta["href"], data=payload,
+                                timeout=to, headers=put_headers)
+            if st in (409, 412):
+                # чужая версия на ЯДиске: не перезаписываем и не повторяем —
+                # вызывающий переводит операцию в ветку слияния
+                raise RemoteChanged(
+                    f"ЯДиск отклонил выгрузку (HTTP {st}): чужая версия файла")
+            if st is None or st >= 500:
+                if attempt < 2 and not quick:
+                    time.sleep(2)          # сбой сервера/связи — повтор через 2 с
+                    continue
+                if st is None:
+                    return False, "нет связи (выгрузка файла)"
+                return False, f"Ошибка сервера Яндекса (HTTP {st}) — повтор не помог"
+            break
+        if st not in (201, 202):
+            return False, f"HTTP {st} при выгрузке файла"
+        # новый ETag из метаданных после выгрузки (сбой мета-запроса не отменяет успех)
+        mstatus, meta = api_json(token, "GET", self._meta_url(target_path),
+                                 timeout=to)
+        return True, (_extract_etag(meta) if mstatus == 200 else "")
+
+    def _delete_path(self, token: Optional[str], path: str, timeout: float
+                     ) -> Tuple[bool, str]:
+        """Удаление одного пути с ЯДиска безвозвратно (permanently=true).
+        HTTP 200/202/204 — удалён, 404 — файла уже нет: оба случая успех."""
+        status, _ = api_json(
+            token, "DELETE",
+            f"{API_ROOT}/resources?path={_q(path)}&permanently=true",
+            timeout=timeout)
+        if status is None:
+            return False, "нет связи (удаление файла)"
+        if status in (200, 202, 204, 404):
+            return True, ""
+        return False, f"HTTP {status} при удалении файла"
+
+    def delete_remote(self, token: Optional[str],
+                      timeout: float = REQUEST_TIMEOUT,
+                      filename: Optional[str] = None) -> Tuple[bool, str]:
+        """Удаление файла заметок с ЯДиска (шаг 4.2). filename передан —
+        удаляется только он; filename=None — и обычный notes_data.json,
+        и шифртекст notes_data.enc (очистка облака при переключении/
+        отключении провайдера зачищает данные полностью)."""
+        paths = ([f"{REMOTE_DIR}/{filename}"] if filename
+                 else [REMOTE_PATH, E2E_REMOTE_PATH])
+        for path in paths:
+            ok, err = self._delete_path(token, path, timeout)
+            if not ok:
+                return False, err
+        return True, ""
+
+
+# ---------- Google Drive (шаг 2.3) ----------
+
+def _gdrive_etag(file_dict: Optional[Dict[str, Any]]) -> str:
+    """Эмулированный ETag файла Google Drive: id:md5Checksum:version.
+
+    У Google Drive нет заголовка ETag и If-Match для media-загрузок;
+    при любом изменении содержимого меняются md5Checksum и version,
+    поэтому тройка даёт надёжный эталон «своей» версии файла."""
+    if not isinstance(file_dict, dict):
+        return ""
+    return (f"{file_dict.get('id', '')}:"
+            f"{file_dict.get('md5Checksum', '')}:"
+            f"{file_dict.get('version', '')}")
+
+
+class GoogleDriveProvider(CloudProvider):
+    """Google Drive: работа с файлом notes_data.json в скрытой папке
+    appDataFolder (spaces=appDataFolder, parents=["appDataFolder"]).
+
+    Токены берёт из DPAPI-хранилища через gdrive_oauth.get_valid_access_token()
+    (файл gdrive_token.json, автообновление по refresh_token); аргумент token
+    — запасной вариант (обычная строка access_token, не JSON-bundle).
+    Конфликт версий эмулируется сверкой etag до выгрузки (If-Match у
+    Google Drive media-загрузок нет) — чужая версия даёт RemoteChanged.
+    """
+
+    provider_id = PROVIDER_GDRIVE
+    HOST = "www.googleapis.com"  # хост дешёвой проверки связи (net_ok)
+
+    def net_ok(self) -> bool:
+        try:
+            socket.create_connection((self.HOST, 443), timeout=3).close()
+            return True
+        except OSError:
+            return False
+
+    def _auth_token(self, token: Optional[str],
+                    force_refresh: bool = False) -> Optional[str]:
+        """Актуальный access token: из DPAPI-хранилища (get_valid_access_token,
+        внутри — автообновление по expires_at/refresh_token); если хранилище
+        пусто — возвращает переданный token, только когда это обычная строка
+        access_token (JSON-bundle провайдеру не подходит)."""
+        fresh = get_valid_access_token(force_refresh=force_refresh)
+        if fresh:
+            return fresh
+        if token and not token.lstrip().startswith("{"):
+            return token.strip()
+        return None
+
+    def _request(self, method: str, url: str, access_token: str,
+                 data: Optional[bytes] = None,
+                 content_type: Optional[str] = None,
+                 timeout: float = REQUEST_TIMEOUT,
+                 want_json: bool = True) -> Tuple[Optional[int], Any]:
+        """HTTP-запрос к Google с заголовком Authorization: Bearer и
+        экспоненциальным бэкоффом на 429 (_run_with_backoff).
+        want_json=True — (status, разобранный JSON или None);
+        want_json=False — (status, сырые байты или None);
+        status=None — нет связи/сетевой сбой."""
+        def do_open():
+            req = urllib.request.Request(url, method=method, data=data)
+            req.add_header("Authorization", "Bearer " + access_token)
+            if content_type:
+                req.add_header("Content-Type", content_type)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read()
+            if not want_json:
+                return resp.status, body
+            try:
+                parsed = json.loads(body.decode("utf-8")) if body else None
+            except (ValueError, UnicodeDecodeError):
+                parsed = None
+            return resp.status, parsed
+        return _run_with_backoff(do_open, (urllib.error.URLError, OSError))
+
+    def _find_file(self, access_token: str, timeout: float,
+                   filename: Optional[str] = None
+                   ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Поиск файла по имени в appDataFolder (filename или
+        GDRIVE_REMOTE_FILENAME; шаг 4.2: для шифртекста передаётся
+        notes_data.enc). fields=files + pageSize=1.
+        Возвращает (status, file_dict), где status:
+          "ok"       — файл найден (file_dict — метаданные);
+          "missing"  — файл не найден (первая выгрузка);
+          "auth"     — HTTP 401/403 (токен не принят);
+          "net"      — нет связи;
+          "err:CODE" — иной HTTP-статус сервера (код приписан к статусу).
+        """
+        name = filename or GDRIVE_REMOTE_FILENAME
+        q = urllib.parse.quote(f"name='{name}' and trashed=false")
+        url = (f"{GDRIVE_API_ROOT}/files?spaces=appDataFolder&q={q}"
+               f"&fields=files(id,name,md5Checksum,modifiedTime,version)"
+               f"&pageSize=1")
+        status, meta = self._request("GET", url, access_token, timeout=timeout)
+        if status is None:
+            return "net", None
+        if status in (401, 403):
+            return "auth", None
+        if status != 200:
+            return f"err:{status}", None
+        files = (meta or {}).get("files") or []
+        return ("ok", files[0]) if files else ("missing", None)
+
+    def _resolve_file(self, token: Optional[str], timeout: float,
+                      filename: Optional[str] = None
+                      ) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+        """_find_file с одним автообновлением токена при "auth" (принцип
+        «один раз force_refresh» для всех публичных методов).
+        filename — имя файла для поиска (по умолчанию GDRIVE_REMOTE_FILENAME).
+        Возвращает (status, file_dict, access_token)."""
+        access = self._auth_token(token)
+        if access is None:
+            return "auth", None, None
+        status, fdict = self._find_file(access, timeout, filename)
+        if status == "auth":
+            refreshed = self._auth_token(token, force_refresh=True)
+            if refreshed and refreshed != access:
+                status, fdict = self._find_file(refreshed, timeout, filename)
+                access = refreshed
+        return status, fdict, access
+
+    def _meta_for(self, token: Optional[str], timeout: float, filename: str
+                  ) -> Tuple[str, str, str]:
+        """get_meta для конкретного имени файла в appDataFolder. Состояния —
+        общий контракт CloudProvider; ETag — эмулированный
+        id:md5Checksum:version (_gdrive_etag)."""
+        status, fdict, _ = self._resolve_file(token, timeout, filename)
+        if status == "ok":
+            return ("ok", _gdrive_etag(fdict),
+                    str((fdict or {}).get("modifiedTime", "") or ""))
+        if status == "missing":
+            return "not_found", "", ""
+        if status == "net":
+            return "no_net", "", ""
+        if status == "auth":
+            return "auth", "", ""
+        code = status[4:] if status.startswith("err:") else "unknown"
+        return f"error:{code}", "", ""
+
+    def get_meta(self, token: Optional[str],
+                 timeout: float = REQUEST_TIMEOUT) -> Tuple[str, str, str]:
+        """Метаданные активного файла (шаг 4.2): сначала шифртекст
+        notes_data.enc — если он есть, возвращаются его метаданные;
+        нет связи/авторизации — состояние возвращается сразу; .enc нет —
+        проверяется обычный notes_data.json."""
+        state, etag, modified = self._meta_for(token, timeout,
+                                               E2E_REMOTE_FILENAME)
+        if state in ("ok", "no_net", "auth"):
+            return state, etag, modified
+        return self._meta_for(token, timeout, GDRIVE_REMOTE_FILENAME)
+
+    def _download_for(self, token: Optional[str], timeout: float, filename: str
+                      ) -> Tuple[str, Optional[bytes], str]:
+        """download_bytes для конкретного имени файла — общий контракт
+        CloudProvider: "ok" (байты + etag), "no_net", "auth", "not_found",
+        "http:CODE"."""
+        status, fdict, access = self._resolve_file(token, timeout, filename)
+        if status != "ok":
+            if status == "missing":
+                return "not_found", None, ""
+            if status == "net":
+                return "no_net", None, ""
+            if status == "auth":
+                return "auth", None, ""
+            code = status[4:] if status.startswith("err:") else "unknown"
+            return f"http:{code}", None, ""
+        file_id = (fdict or {}).get("id", "")
+        dl_status, raw = self._request(
+            "GET", f"{GDRIVE_API_ROOT}/files/{file_id}?alt=media",
+            access or "", timeout=timeout, want_json=False)
+        if dl_status is None:
+            return "no_net", None, ""
+        if dl_status == 401 or dl_status == 403:
+            return "auth", None, ""
+        if dl_status != 200 or raw is None:
+            return f"http:{dl_status}", None, ""
+        return "ok", raw, _gdrive_etag(fdict)
+
+    def download_bytes(self, token: Optional[str],
+                       timeout: float = REQUEST_TIMEOUT
+                       ) -> Tuple[str, Optional[bytes], str]:
+        """Скачивание активного файла (шаг 4.2): сначала шифртекст
+        notes_data.enc; нет связи/авторизации — состояние возвращается
+        сразу; .enc нет — скачивается обычный notes_data.json."""
+        state, raw, etag = self._download_for(token, timeout,
+                                              E2E_REMOTE_FILENAME)
+        if state in ("ok", "no_net", "auth"):
+            return state, raw, etag
+        return self._download_for(token, timeout, GDRIVE_REMOTE_FILENAME)
+
+    def upload_bytes(self, token: Optional[str], payload: bytes,
+                     remote_etag: Optional[str] = None,
+                     first_time: bool = False,
+                     timeout: float = REQUEST_TIMEOUT,
+                     quick: bool = False) -> Tuple[bool, str]:
+        """Выгрузка notes_data.json в appDataFolder. Возвращает
+        (True, new_etag) при успехе; (False, текст) при ошибке;
+        (False, "auth") при 401/403. If-Match у Google Drive нет —
+        защита от чужой версии эмулируется сверкой etag до отправки:
+        расхождение (или исчезновение файла при известном etag) даёт
+        RemoteChanged. quick=True принят для совместимости с контрактом:
+        выгрузка — один запрос, паузы отсутствуют в любом случае.
+        Шаг 4.2: при включённом E2E и наличии мастер-пароля в хранилище
+        файл выгружается/создаётся как notes_data.enc, иначе — обычный.
+        """
+        # Шаг 4.2: активный режим шифрования — целевое имя файла в appDataFolder
+        use_e2e = is_e2e_enabled() and bool(read_e2e_password())
+        target_name = E2E_REMOTE_FILENAME if use_e2e else GDRIVE_REMOTE_FILENAME
+        status, fdict, access = self._resolve_file(token, timeout, target_name)
+        if status == "auth":
+            return False, "auth"
+        if status == "net":
+            return False, "нет связи (сверка состояния файла в облаке)"
+        if status not in ("ok", "missing"):
+            code = status[4:] if status.startswith("err:") else "unknown"
+            return False, f"HTTP {code} при проверке состояния файла"
+        # эмуляция If-Match: облако не должно отличаться от известной версии
+        known = (remote_etag or "").strip()
+        current = _gdrive_etag(fdict) if status == "ok" else ""
+        if known and current != known:
+            raise RemoteChanged(
+                "Google Drive: облачная версия файла отличается от известной "
+                "(etag не совпал)")
+        if not first_time and not known and status == "ok":
+            raise RemoteChanged(
+                "Google Drive: облачный файл изменён вне нашего ведения "
+                "(известный etag отсутствует)")
+        fields = "id,md5Checksum,modifiedTime,version"
+        json_ct = "application/json; charset=utf-8"
+        if status == "ok":
+            # файл существует — точечная перезагрузка содержимого (media)
+            url = (f"{GDRIVE_UPLOAD_ROOT}/files/{(fdict or {}).get('id', '')}"
+                   f"?uploadType=media&fields={fields}")
+            st, meta = self._request("PATCH", url, access or "", data=payload,
+                                     content_type=json_ct, timeout=timeout)
+        else:
+            # файла нет — создаём в скрытой папке appDataFolder
+            # (multipart/related: часть 1 — метаданные, часть 2 — содержимое)
+            boundary = f"----NotesPPK{os.getpid()}"
+            bnd = boundary.encode("ascii")
+            meta_part = json.dumps(
+                {"name": target_name, "parents": ["appDataFolder"]},
+                ensure_ascii=False).encode("utf-8")
+            body = (b"--" + bnd +
+                    b"\r\nContent-Type: " + json_ct.encode("ascii") +
+                    b"\r\n\r\n" + meta_part +
+                    b"\r\n--" + bnd +
+                    b"\r\nContent-Type: " + json_ct.encode("ascii") +
+                    b"\r\n\r\n" + payload +
+                    b"\r\n--" + bnd + b"--")
+            st, meta = self._request(
+                "POST",
+                f"{GDRIVE_UPLOAD_ROOT}/files?uploadType=multipart&fields={fields}",
+                access or "", data=body,
+                content_type=f"multipart/related; boundary={boundary}",
+                timeout=timeout)
+        if st is None:
+            return False, "нет связи при выгрузке файла"
+        if st in (401, 403):
+            return False, "auth"
+        if st not in (200, 201):
+            return False, f"HTTP {st} при выгрузке файла"
+        # новый etag — из метаданных ответа (тот же формат, что и у _find_file)
+        return True, (_gdrive_etag(meta) if isinstance(meta, dict) else "")
+
+    def _delete_name(self, token: Optional[str], timeout: float, filename: str
+                     ) -> Tuple[bool, str]:
+        """Удаление файла с указанным именем из appDataFolder (шаг 3.4a).
+        file_id ищется через _resolve_file (с автообновлением токена);
+        файла нет («missing») — успех. HTTP 200/204 — удалён, 404 — уже нет."""
+        status, fdict, access = self._resolve_file(token, timeout, filename)
+        if status == "missing":
+            return True, ""
+        if status == "auth":
+            return False, "auth"
+        if status == "net":
+            return False, "нет связи (поиск файла для удаления)"
+        if status != "ok":
+            code = status[4:] if status.startswith("err:") else "unknown"
+            return False, f"HTTP {code} при поиске файла"
+        file_id = (fdict or {}).get("id", "")
+        if not file_id:
+            return True, ""  # метаданные без id — удалять нечего
+        st, _ = self._request("DELETE",
+                              f"{GDRIVE_API_ROOT}/files/{file_id}",
+                              access or "", timeout=timeout)
+        if st is None:
+            return False, "нет связи (удаление файла)"
+        if st in (401, 403):
+            return False, "auth"
+        if st not in (200, 204, 404):
+            return False, f"HTTP {st} при удалении файла"
+        return True, ""
+
+    def delete_remote(self, token: Optional[str],
+                      timeout: float = REQUEST_TIMEOUT,
+                      filename: Optional[str] = None) -> Tuple[bool, str]:
+        """Удаление файла заметок из appDataFolder (шаг 4.2). filename
+        передан — удаляется только он; filename=None — и notes_data.json,
+        и шифртекст notes_data.enc (очистка облака при переключении/
+        отключении провайдера зачищает данные полностью)."""
+        names = ([filename] if filename
+                 else [GDRIVE_REMOTE_FILENAME, E2E_REMOTE_FILENAME])
+        for name in names:
+            ok, err = self._delete_name(token, timeout, name)
+            if not ok:
+                return False, err
+        return True, ""
+
+
+# Реестр провайдеров: provider_id → экземпляр (шаг 2.3: добавлен Google Drive;
+# токены gdrive_token.json хранятся и читаются через storage.py/gdrive_oauth.py).
+_PROVIDERS: Dict[str, CloudProvider] = {
+    PROVIDER_YANDEX: YandexDiskProvider(),
+    PROVIDER_GDRIVE: GoogleDriveProvider(),
+}
+
+
+def get_active_provider(provider_id: Optional[str] = None) -> CloudProvider:
+    """Провайдер по идентификатору; None — активный провайдер из настроек.
+    Неизвестный идентификатор заменяется Яндекс Диском."""
+    pid = provider_id if provider_id is not None else get_cloud_provider_id()
+    return _PROVIDERS.get(pid) or _PROVIDERS[PROVIDER_YANDEX]
+
+
+def delete_cloud_file(provider_id: Optional[str] = None,
+                      token: Optional[str] = None) -> Tuple[bool, str]:
+    """Удаление файла заметок в облаке (шаг 3.4a, публичная обёртка).
+    Провайдер: provider_id или активный (get_active_provider); токен —
+    переданный либо прочитанный из хранилища storage.read_token(provider_id).
+    Возвращает (True, "") при успехе или если файла в облаке уже нет."""
+    provider = get_active_provider(provider_id)
+    if token is None:
+        token = read_token(provider_id)
+    return provider.delete_remote(token)
+
+
+def net_ok(provider: Optional[CloudProvider] = None) -> bool:
+    """Дешёвая проверка связи: не тратить запросы API, пока сеть недоступна."""
+    return (provider if provider is not None
+            else get_active_provider()).net_ok()
 
 
 # ---------- логика слияния баз (без сети и без GUI) ----------
@@ -437,40 +1040,52 @@ def _merge_apply(data: List[Dict[str, Any]], remote: List[Dict[str, Any]],
     return count, deleted
 
 
-# ---------- операции REST Яндекс Диска (возвращают события, без GUI) ----------
+# ---------- операции облака (возвращают события, без GUI) ----------
 
-def do_download(token: Optional[str], remote_modified: str) -> Event:
+def do_download(token: Optional[str], remote_modified: str,
+                provider: Optional[CloudProvider] = None) -> Event:
     """Скачать облачную версию в notes_data.json и зафиксировать базовую
     линию (снимок, резервные копии и атомарная запись — в storage.py).
     Возвращает ("downloaded", remote_modified) либо ("locked", причина)."""
     try:
-        status, dmeta = api_json(
-            token, "GET", f"{API_ROOT}/resources/download?path={_q(REMOTE_PATH)}")
-        if status is None:
-            return ("locked", "нет связи при скачивании")
-        if status != 200 or not dmeta or not dmeta.get("href"):
-            return ("locked", f"HTTP {status} при получении ссылки")
-        # v55 (Б): ETag скачанной версии — из заголовка HTTP-ответа; если
-        # сервер его не прислал, прежний etag в notes_sync.json сохраняется
-        hdrs: Dict[str, str] = {}
-        st, data = http_simple("GET", dmeta["href"], resp_headers=hdrs)
-        if st is None:
+        if provider is None:
+            provider = get_active_provider()
+        state, raw, dl_etag = provider.download_bytes(token)
+        if state == "no_net":
             return ("locked", "нет связи при скачивании файла")
-        if st != 200:
-            return ("locked", f"HTTP {st} при скачивании файла")
+        if state == "auth":  # шаг 2.3: провайдер Google Drive может вернуть "auth"
+            return ("locked", "токен облака недействителен — нужна повторная авторизация")
+        if state == "not_found":  # шаг 2.3: файл снесли в облаке между GET и PUT
+            return ("locked", "файл не найден в облаке")
+        if state != "ok":
+            return ("locked", f"HTTP {state.split(':', 1)[1]} при скачивании файла")
+        # Шаг 4.2: прозрачная расшифровка блока NPPK1
+        if is_encrypted_blob(raw):
+            pwd = read_e2e_password()
+            if not pwd:
+                return ("e2e_password", {"reason": "missing"})
+            try:
+                raw = decrypt_bytes(raw, pwd)
+            except ValueError:
+                return ("e2e_password", {"reason": "invalid"})
+            if not is_e2e_enabled():
+                # файл с включённого E2E — этот ПК автоматически переходит
+                # в режим шифрования (иначе следующая выгрузка затёрла бы .enc)
+                set_e2e_enabled(True)
         try:
-            remote_parsed = json.loads(data.decode("utf-8"))
+            remote_parsed = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return ("locked", "скачан повреждённый файл")
         daily_snapshot()           # v46: снимок локального состояния до перезаписи
         rotate_data_backups()      # текущая локальная версия уходит в резерв
         tmp = f"{DATA_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
         with open(tmp, "wb") as f:
-            f.write(data)
+            f.write(raw)
         os.replace(tmp, DATA_FILE)
         save_sync_info({"remote_modified": remote_modified,
-                        "remote_etag": (_header_etag(hdrs)
-                                        or load_sync_info().get("remote_etag", "")),
+                        # v55 (Б): ETag скачанной версии; если сервер его не
+                        # прислал, прежний etag в notes_sync.json сохраняется
+                        "remote_etag": dl_etag or load_sync_info().get("remote_etag", ""),
                         "local_synced_mtime": os.path.getmtime(DATA_FILE)},
                        remote_parsed)
         return ("downloaded", remote_modified)
@@ -479,7 +1094,8 @@ def do_download(token: Optional[str], remote_modified: str) -> Event:
 
 
 def remote_state_for_put(token: Optional[str],
-                         timeout: float = REQUEST_TIMEOUT) -> Tuple[str, str]:
+                         timeout: float = REQUEST_TIMEOUT,
+                         provider: Optional[CloudProvider] = None) -> Tuple[str, str]:
     """«Второй GET» перед PUT (правка 04.12.2026): сверить метаданные файла
     на ЯДиске с записанным remote_modified. Возвращает пару (state, remote_etag):
       state:
@@ -497,19 +1113,19 @@ def remote_state_for_put(token: Optional[str],
     и сервер сам отклоняет выгрузку чужой версии (HTTP 412/409 →
     RemoteChanged → ветка слияния)."""
     try:
-        status, meta = api_json(token, "GET", _meta_url(), timeout=timeout)
+        if provider is None:
+            provider = get_active_provider()
+        state, remote_etag, remote_modified = provider.get_meta(token, timeout=timeout)
     except Exception:
         return "error", ""
-    if status is None:
+    if state == "no_net":
         return "error", ""
-    if status == 401:
+    if state == "auth":
         return "auth", ""
-    if status == 404:
+    if state == "not_found":
         return "same", ""  # файла на ЯДиске ещё нет — выгрузка создаст его
-    if status != 200 or not meta:
+    if state != "ok":
         return "error", ""
-    remote_modified = meta.get("modified", "")
-    remote_etag = _extract_etag(meta)
     info = load_sync_info()
     if not info.get("remote_modified"):
         # базовой линии нет (notes_sync.json удалён/старый): затирать
@@ -532,8 +1148,9 @@ def do_upload(token: Optional[str], data: List[Dict[str, Any]],
               local_mtime: Optional[float] = None,
               remote_etag: Optional[str] = None,
               first_time: bool = False, quick: bool = False,
-              timeout: Optional[float] = None) -> Tuple[bool, str]:
-    """Выгрузить локальный notes_data.json на ЯДиск и зафиксировать
+              timeout: Optional[float] = None,
+              provider: Optional[CloudProvider] = None) -> Tuple[bool, str]:
+    """Выгрузить локальный notes_data.json в облако и зафиксировать
     состояние синхронизации. Возвращает (успех, сообщение).
     v56: payload берётся из готовых байт payload_bytes (или сериализуется
     из замороженного снимка snapshot_data) — DATA_FILE с диска не
@@ -541,17 +1158,28 @@ def do_upload(token: Optional[str], data: List[Dict[str, Any]],
     друг другу; remote_etag передаётся вызывающим из «второго GET»
     (remote_state_for_put), повторный GET метаданных внутри удалён.
     v55 (Б): если сервер отклонил выгрузку по If-Match (HTTP 412/409 —
-    чужая версия на ЯДиске), бросает RemoteChanged: вызывающий переводит
+    чужая версия в облаке), бросает RemoteChanged: вызывающий переводит
     операцию в ветку конфликта/слияния вместо перезаписи.
     quick=True — одна попытка без пауз (закрытие окна, выключение ПК);
-    timeout — таймаут параметром вызова, а не правкой глобала (№5)."""
+    timeout — таймаут параметром вызова, а не правкой глобала (№5);
+    provider — облачный провайдер (по умолчанию get_active_provider())."""
     try:
+        if provider is None:
+            provider = get_active_provider()
         to = REQUEST_TIMEOUT if timeout is None else timeout
         # v56: заморозка — снимок и байты payload из одного состояния данных
         snap = data if snapshot_data is None else snapshot_data
         if payload_bytes is None:
             payload_bytes = json.dumps(snap, ensure_ascii=False,
                                        indent=2).encode("utf-8")
+        # Шаг 4.2: E2E включён — шифруем payload перед выгрузкой; мастер-
+        # пароль потерян/не задан — выгрузка запрещена (данные уйдут после
+        # ввода пароля, чужую версию в облаке не трогаем)
+        if is_e2e_enabled():
+            pwd = read_e2e_password()
+            if not pwd:
+                return False, "e2e_password_missing"
+            payload_bytes = encrypt_bytes(payload_bytes, pwd)
         if local_mtime is None:
             # заранее снятый mtime не передан — фиксируем текущий (только
             # метаданные файла, содержимое DATA_FILE не читается)
@@ -562,73 +1190,29 @@ def do_upload(token: Optional[str], data: List[Dict[str, Any]],
         if not os.path.exists(DATA_FILE):
             with open(DATA_FILE, "w", encoding="utf-8") as f:
                 json.dump([], f, ensure_ascii=False, indent=2)
-        if first_time:
-            st, _ = api_json(token, "PUT", f"{API_ROOT}/resources?path={_q(REMOTE_DIR)}", timeout=to)
-            if st is None:
-                return False, "нет связи (создание папки)"
-            # 201 — папка создана, 409 — уже существует: оба случая нормальные
-            if st not in (201, 409):
-                return False, f"HTTP {st} при создании папки"
-        status, umeta = None, None
-        for attempt in range(3):
-            status, umeta = api_json(
-                token, "GET",
-                f"{API_ROOT}/resources/upload?path={_q(REMOTE_PATH)}&overwrite=true", timeout=to)
-            if status is None or status >= 500:
-                if attempt < 2 and not quick:
-                    time.sleep(2)          # сбой сервера/связи — повтор через 2 с
-                    continue
-                if status is None:
-                    return False, "нет связи (запрос ссылки выгрузки)"
-                return False, f"Ошибка сервера Яндекса (HTTP {status}) — повтор не помог"
-            break
-        if status == 404:
-            return do_upload(token, data, snapshot_data=snap,
-                             payload_bytes=payload_bytes,
-                             local_mtime=local_mtime,
-                             remote_etag=remote_etag, first_time=True,
-                             quick=quick, timeout=timeout)  # папку снесли — создадим
-        if status != 200 or not umeta or not umeta.get("href"):
-            return False, f"HTTP {status} при получении ссылки выгрузки"
-        # v55 (Б): If-Match с известным ETag — защита от гонки «второй GET»:
-        # сервер отклонит PUT, если на ЯДиске уже чужая версия.
-        # v56: ETag берётся только из параметра вызова (единый источник —
-        # «второй GET» в remote_state_for_put); повторный GET метаданных
-        # внутри удалён. Если ETag неизвестен — сервер может его не
-        # поддерживать: заголовок просто не ставится.
-        known_etag = (remote_etag if remote_etag is not None
-                      else (load_sync_info().get("remote_etag") or ""))
-        put_headers = {"If-Match": known_etag} if known_etag else None
-        st = None
-        for attempt in range(3):
-            st, _ = http_simple("PUT", umeta["href"], data=payload_bytes,
-                                timeout=to, headers=put_headers)
-            if st in (409, 412):
-                # чужая версия на ЯДиске: не перезаписываем и не повторяем —
-                # вызывающий переводит операцию в ветку слияния
-                raise RemoteChanged(
-                    f"ЯДиск отклонил выгрузку (HTTP {st}): чужая версия файла")
-            if st is None or st >= 500:
-                if attempt < 2 and not quick:
-                    time.sleep(2)          # сбой сервера/связи — повтор через 2 с
-                    continue
-                if st is None:
-                    return False, "нет связи (выгрузка файла)"
-                return False, f"Ошибка сервера Яндекса (HTTP {st}) — повтор не помог"
-            break
-        if st not in (201, 202):
-            return False, f"HTTP {st} при выгрузке файла"
+        # v56: единый источник ETag — параметр вызова («второй GET»);
+        # не передан — берём ранее записанный (notes_sync.json)
+        if remote_etag is None:
+            remote_etag = load_sync_info().get("remote_etag") or ""
+        ok, uploaded_etag = provider.upload_bytes(
+            token, payload_bytes, remote_etag=remote_etag,
+            first_time=first_time, timeout=to, quick=quick)
+        if not ok:
+            return False, uploaded_etag
         # зафиксировать состояние как синхронизированное
         # (v55 Б: плюс ETag; v56: baseline и mtime — строго по отправленным
         # payload_bytes/snapshot_data, а не по перечитанному с диска файлу)
-        mstatus, meta = api_json(token, "GET", _meta_url(), timeout=to)
-        new_etag = _extract_etag(meta) if mstatus == 200 else ""
+        gstate, g_etag, g_modified = provider.get_meta(token, timeout=to)
+        if gstate == "ok":
+            new_etag, new_modified = g_etag, g_modified
+        else:
+            # сбой мета-запроса не стирает базу: etag — из выгрузки,
+            # дата — прежняя из notes_sync.json
+            new_etag = uploaded_etag
+            new_modified = load_sync_info().get("remote_modified", "")
         saved = {
-            "remote_modified": (meta.get("modified", "")
-                                if mstatus == 200 and meta
-                                else load_sync_info().get("remote_modified", "")),  # 2.2: сбой мета-запроса не стирает базу
-            "remote_etag": (new_etag
-                            or load_sync_info().get("remote_etag", "")),  # нет etag — прежний не стираем
+            "remote_modified": new_modified,
+            "remote_etag": new_etag or load_sync_info().get("remote_etag", ""),
         }
         if local_mtime is not None:
             saved["local_synced_mtime"] = local_mtime
@@ -641,33 +1225,35 @@ def do_upload(token: Optional[str], data: List[Dict[str, Any]],
 
 
 def run_start_sync(token: Optional[str], data: List[Dict[str, Any]],
-                   baseline_choice: Optional[str] = None) -> Event:
+                   baseline_choice: Optional[str] = None,
+                   provider: Optional[CloudProvider] = None) -> Event:
     """Полная стартовая сверка: один фоновый вызов — одно итоговое событие
     (раньше это был метод _sync_worker UI-класса, который сам клал события
     в очередь). baseline_choice — решение пользователя после события
     "no_baseline": "download" или "upload"."""
     try:
+        if provider is None:
+            provider = get_active_provider()
         remote_modified = ""
-        status, meta = api_json(token, "GET", _meta_url())
-        if status is None:
+        state, remote_etag, meta_modified = provider.get_meta(token)
+        if state == "no_net":
             return ("locked", "нет связи с сервером")
-        if status == 401:
+        if state == "auth":
             return ("auth", None)
-        if status == 404:
+        if state == "not_found":
             # файла на Диске ещё нет — это первый запуск
-            ok, msg = do_upload(token, data, first_time=True)
+            ok, msg = do_upload(token, data, first_time=True, provider=provider)
             return (("ready", "Синхронизировано (первая выгрузка выполнена)")
                     if ok else ("locked", msg))
-        if status != 200 or not meta:
-            return ("locked", f"HTTP {status} при чтении метаданных")
+        if state != "ok":
+            return ("locked", f"HTTP {state.split(':', 1)[1]} при чтении метаданных")
 
         info = load_sync_info()
-        remote_modified = meta.get("modified", "")
-        remote_etag = _extract_etag(meta)   # v56: etag сверяется наравне с датой
-        has_baseline = bool(info.get("remote_modified"))
-        # v56: remote_changed — и по дате, и по ETag/md5 (аналогично
+        remote_modified = meta_modified
+        # v56: etag сверяется наравне с датой (аналогично
         # remote_state_for_put: расхождение контрольной суммы — чужая
         # правка, даже если дата изменения совпала)
+        has_baseline = bool(info.get("remote_modified"))
         known_etag = info.get("remote_etag") or ""
         remote_changed = (remote_modified != info.get("remote_modified", "")
                           or bool(known_etag and remote_etag
@@ -683,13 +1269,14 @@ def run_start_sync(token: Optional[str], data: List[Dict[str, Any]],
         if not has_baseline:
             if not _iter_sections(data):
                 # v55: локальная база пуста — единственно верное действие
-                # скачать базу с ЯДиска, иначе выгрузка затрёт облако
+                # скачать базу из облака, иначе выгрузка затрёт облако
                 # пустотой (вопрос «чем начать» тут не нужен)
                 return ("download", remote_modified)
             if baseline_choice == "download":
                 return ("download", remote_modified)
             if baseline_choice == "upload":
-                ok, msg = do_upload(token, data, remote_etag=remote_etag)
+                ok, msg = do_upload(token, data, remote_etag=remote_etag,
+                                    provider=provider)
                 if ok:  # базовая линия считается только после успешной выгрузки
                     save_sync_info({"remote_modified": remote_modified,
                                     # v55 Б: etag, записанный do_upload, не стираем
@@ -706,43 +1293,59 @@ def run_start_sync(token: Optional[str], data: List[Dict[str, Any]],
         if remote_changed:
             return ("download", remote_modified)
         if local_changed:
-            ok, msg = do_upload(token, data, remote_etag=remote_etag)
+            ok, msg = do_upload(token, data, remote_etag=remote_etag,
+                                provider=provider)
             return ("ready", msg) if ok else ("locked", msg)
         return ("ready", "Синхронизировано")
     except RemoteChanged:
-        # v55 (Б): сервер отклонил выгрузку по If-Match — на ЯДиске чужая
+        # v55 (Б): сервер отклонил выгрузку по If-Match — в облаке чужая
         # версия; уходим в слияние, где её решит пользователь
         return ("conflict", remote_modified)
     except Exception as e:  # непредвиденная ошибка не должна вешать поток
         return ("locked", str(e))
 
 
-def run_pull(token: Optional[str], local_data: List[Dict[str, Any]]) -> Event:
+def run_pull(token: Optional[str], local_data: List[Dict[str, Any]],
+             provider: Optional[CloudProvider] = None) -> Event:
     """«Обновить с ЯДиска» в фоне: скачать облачную базу, построить план
     слияния с локальной и вернуть событие ("merge", план) для диалогов UI.
     При сбое — ("locked", причина) или ("auth", None).
     Раньше это был метод _pull_worker UI-класса."""
     try:
-        status, meta = api_json(token, "GET", _meta_url())
-        if status is None:
+        if provider is None:
+            provider = get_active_provider()
+        state, remote_etag, remote_modified = provider.get_meta(token)
+        if state == "no_net":
             return ("locked", "нет связи с сервером")
-        if status == 401:
+        if state == "auth":
             return ("auth", None)
-        if status != 200 or not meta:
-            return ("locked", f"HTTP {status} при чтении метаданных")
-        remote_modified = meta.get("modified", "")
-        remote_etag = _extract_etag(meta)   # v55 Б: etag уйдёт в payload слияния
-        status, dmeta = api_json(
-            token, "GET", f"{API_ROOT}/resources/download?path={_q(REMOTE_PATH)}")
-        if status is None or status != 200 or not dmeta or not dmeta.get("href"):
-            return ("locked", f"HTTP {status} при получении ссылки")
-        st, data = http_simple("GET", dmeta["href"])
-        if st is None:
+        if state != "ok":
+            return ("locked", f"HTTP {state.split(':', 1)[1]} при чтении метаданных")
+        dstate, raw, _dl_etag = provider.download_bytes(token)
+        if dstate == "no_net":
             return ("locked", "нет связи при скачивании файла")
-        if st != 200:
-            return ("locked", f"HTTP {st} при скачивании файла")
+        if dstate == "auth":  # шаг 2.3: провайдер Google Drive может вернуть "auth"
+            return ("auth", None)
+        if dstate == "not_found":  # шаг 2.3: файл снесли в облаке между GET и PUT
+            return ("locked", "файл не найден в облаке")
+        if dstate != "ok":
+            return ("locked", f"HTTP {dstate.split(':', 1)[1]} при скачивании файла")
+        # Шаг 4.2: прозрачная расшифровка блока NPPK1
+        if is_encrypted_blob(raw):
+            pwd = read_e2e_password()
+            if not pwd:
+                return ("e2e_password", {"reason": "missing"})
+            try:
+                raw = decrypt_bytes(raw, pwd)
+            except ValueError:
+                return ("e2e_password", {"reason": "invalid"})
+            if not is_e2e_enabled():
+                # файл с включённого E2E — этот ПК автоматически переходит
+                # в режим шифрования (иначе план слияния строился бы по
+                # шифртексту, а следующая выгрузка затёрла бы .enc)
+                set_e2e_enabled(True)
         try:
-            remote = json.loads(data.decode("utf-8"))
+            remote = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return ("locked", "скачан повреждённый файл")
         sync_info = load_sync_info()
@@ -775,7 +1378,8 @@ def run_push(token: Optional[str], data: List[Dict[str, Any]],
              snapshot_data: Optional[List[Dict[str, Any]]] = None,
              payload_bytes: Optional[bytes] = None,
              local_mtime: Optional[float] = None,
-             on_upload_starting: Optional[Callable[[], None]] = None) -> Event:
+             on_upload_starting: Optional[Callable[[], None]] = None,
+             provider: Optional[CloudProvider] = None) -> Event:
     """Фоновая выгрузка локальных правок (раньше — замыкание worker в
     push_to_cloud UI-класса). Перед PUT делает «второй GET»: чужие правки
     на ЯДиске не затираются — вместо выгрузки возвращается ("conflict",
@@ -788,7 +1392,9 @@ def run_push(token: Optional[str], data: List[Dict[str, Any]],
     v56: строгий fail-closed — при state == "error" («второй GET» не
     прошёл) переход к do_upload запрещён, правки остаются в очереди."""
     try:
-        state, remote_etag = remote_state_for_put(token)
+        if provider is None:
+            provider = get_active_provider()
+        state, remote_etag = remote_state_for_put(token, provider=provider)
         if state == "auth":
             return ("auth", None)
         if state == "changed":
@@ -816,7 +1422,7 @@ def run_push(token: Optional[str], data: List[Dict[str, Any]],
         ok, msg = do_upload(token, data, snapshot_data=snapshot_data,
                             payload_bytes=payload_bytes,
                             local_mtime=local_mtime,
-                            remote_etag=remote_etag)
+                            remote_etag=remote_etag, provider=provider)
         return ("ready", msg) if ok else ("pushfail", msg)
     except RemoteChanged:
         # v55 (Б): сервер отклонил PUT по If-Match (HTTP 412/409) — чужая

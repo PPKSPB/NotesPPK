@@ -19,6 +19,8 @@
     оставить вашу (перезаписать ЯДиск) / отложить (решить позже));
   • ask_delete_conflict — конфликт «удаление/правка» (v52);
   • connect_dialog — ввод OAuth-токена для подключения Яндекс Диска;
+  • gdrive_connect_dialog — подключение Google Drive по OAuth 2.0 + PKCE
+    в фоновом потоке (шаг 3.2);
   • помощники: center_dialog (центрирование по главному окну, v49),
     retheme_dialog (перекраска виджетов в активной теме, v51),
     entry_ctrl_key (Ctrl+клавиша по коду клавиши в любой раскладке, v48).
@@ -36,6 +38,7 @@ note_app_v54.py запрещён: приложение импортирует ф
 диалоги центрируются по главному окну и перекрашиваются активной темой.
 """
 
+import threading
 import time
 import tkinter as tk
 import webbrowser
@@ -44,9 +47,13 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from config import (FONT_MONO_DIALOG, FONT_DIALOG_LABEL, UNDO_LIMIT,
                     ICON_FILE, APP_VERSION, APP_RELEASE_DATE,
-                    APP_AUTHOR, APP_SITE, APP_LICENSE)
+                    APP_AUTHOR, APP_SITE, APP_LICENSE,
+                    PROVIDER_YANDEX, PROVIDER_GDRIVE)
+from gdrive_oauth import (get_gdrive_client_creds, start_oauth_pkce_flow,
+                          save_gdrive_bundle)
 from localization import BUILTIN_LOCALIZATIONS
-from storage import save_token
+from storage import (save_token, get_cloud_provider_id,
+                     set_cloud_provider_id, update_settings)
 
 
 # ---------- локализация (v58, шаг 2) ----------
@@ -302,7 +309,9 @@ def ask_name(root: tk.Misc, pal: Dict[str, str], title: str,
 # ---------- подтверждение удаления ----------
 
 def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
-                ok_text: Optional[str] = None, loc=None) -> bool:
+                ok_text: Optional[str] = None, loc=None,
+                yes_text: Optional[str] = None,
+                no_text: Optional[str] = None) -> bool:
     """Универсальное подтверждение (v55): собственное окно вместо
     системного messagebox — системное окно не перекрашивается темами
     и не поддаётся унификации Esc. Esc и «Отмена» закрывают с False,
@@ -310,9 +319,12 @@ def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
     ask_summary: Toplevel + transient, перекраска retheme_dialog,
     центрирование center_dialog, порядок кнопок Windows [ok_text] [Отмена].
     ok_text=None — подпись кнопки берётся из локализации (dlg.btn.ok);
-    loc — экземпляр LocalizationManager (v58, шаг 2)."""
-    if ok_text is None:
-        ok_text = _tr(loc, "dlg.btn.ok")
+    loc — экземпляр LocalizationManager (v58, шаг 2).
+    Шаг 3.4b: yes_text/no_text — необязательные подписи кнопок «Да»/«Нет»
+    (yes_text приоритетнее ok_text, no_text — вместо dlg.btn.cancel);
+    значения по умолчанию полностью сохраняют прежнюю совместимость."""
+    label_ok = yes_text or ok_text or _tr(loc, "dlg.btn.ok")
+    label_cancel = no_text or _tr(loc, "dlg.btn.cancel")
     win = tk.Toplevel(root)
     win.title(title)
     win.resizable(False, False)
@@ -337,10 +349,11 @@ def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
 
     # v55: порядок pack — сначала «Отмена» (крайняя справа), затем
     # «ok_text» слева от неё: стандарт Windows [ok_text] [Отмена]
-    # (v58, шаг 2: «Отмена» — из локализации dlg.btn.cancel)
-    tk.Button(box, text=_tr(loc, "dlg.btn.cancel"),
+    # (v58, шаг 2: «Отмена» — из локализации dlg.btn.cancel;
+    #  шаг 3.4b: подписи могут переопределяться через yes_text/no_text)
+    tk.Button(box, text=label_cancel,
               width=12, command=no).pack(side="right")
-    tk.Button(box, text=ok_text, width=12, command=yes).pack(side="right", padx=(0, 8))
+    tk.Button(box, text=label_ok, width=12, command=yes).pack(side="right", padx=(0, 8))
     win.bind("<Escape>", lambda e: no())  # Esc — «Отмена», как в остальных диалогах
     win.bind("<Return>", lambda e: yes())
     win.protocol("WM_DELETE_WINDOW", no)
@@ -773,6 +786,141 @@ def connect_dialog(root: tk.Misc, pal: Dict[str, str],
                    activeforeground=pal["select_fg"])
 
 
+# ---------- подключение Google Drive (шаг 3.2) ----------
+
+def gdrive_connect_dialog(root: tk.Misc, pal: Dict[str, str],
+                          on_connected: Callable[[], None],
+                          loc=None) -> None:
+    """Диалог подключения Google Drive (шаг 3.2). Запускает полный
+    OAuth 2.0 + PKCE-поток в фоновом daemon-потоке
+    (gdrive_oauth.start_oauth_pkce_flow): открывает браузер со страницей
+    согласия Google и ждёт callback на одноразовый локальный сервер.
+    Полученный bundle токенов сохраняется через save_gdrive_bundle
+    (gdrive_token.json через DPAPI-хранилище storage); при успехе окно
+    закрывается и вызывается on_connected. Отмена («Отмена», крестик,
+    Esc) ставит stop_event и прерывает ожидание. Поля Client ID/Secret
+    предзаполнены встроенными учётными данными (get_gdrive_client_creds)
+    и позволяют указать свои; сохранённые значения уходят в настройки
+    через update_settings. Тексты — из локализации gdrive.* (шаг 3.1)."""
+    dlg = tk.Toplevel(root)
+    dlg.title(_tr(loc, "gdrive.connect_title"))
+    dlg.transient(root)
+    dlg.grab_set()
+    dlg.resizable(False, False)
+    try:
+        dlg.iconbitmap(ICON_FILE)
+    except tk.TclError:
+        pass
+
+    ttk.Label(
+        dlg,
+        text=_tr(loc, "gdrive.connect_desc"),
+        wraplength=520, justify="left", font=FONT_DIALOG_LABEL,
+    ).pack(anchor="w", padx=12, pady=(14, 8))
+
+    # учётные данные OAuth-клиента: поля видны всегда и предзаполнены
+    # встроенными значениями — это покрывает случай «хочу указать свой клиент»
+    cid_default, csec_default = get_gdrive_client_creds()
+
+    ttk.Label(dlg, text=_tr(loc, "gdrive.client_id_lbl"),
+              font=FONT_DIALOG_LABEL).pack(anchor="w", padx=12)
+    entry_id = ttk.Entry(dlg, width=70)
+    entry_id.insert(0, cid_default)
+    entry_id.pack(padx=12, pady=(2, 6))
+    entry_id.bind("<Control-KeyPress>", entry_ctrl_key)  # вставка в любой раскладке (v48)
+
+    ttk.Label(dlg, text=_tr(loc, "gdrive.client_secret_lbl"),
+              font=FONT_DIALOG_LABEL).pack(anchor="w", padx=12)
+    entry_sec = ttk.Entry(dlg, width=70)
+    entry_sec.insert(0, csec_default)
+    entry_sec.pack(padx=12, pady=(2, 6))
+    entry_sec.bind("<Control-KeyPress>", entry_ctrl_key)
+
+    # строка статуса: изначально пустая; показывает «ожидание браузера»
+    # или текст ошибки авторизации (tk.Label — перекрашивается retheme_dialog)
+    lbl_status = tk.Label(dlg, text="", wraplength=520, justify="left",
+                          font=FONT_DIALOG_LABEL)
+    lbl_status.pack(anchor="w", padx=12, pady=(0, 6))
+
+    stop_event = threading.Event()  # общий сигнал отмены для фонового потока
+
+    def cancel():
+        """Отмена: прервать ожидание фонового потока и закрыть окно."""
+        stop_event.set()
+        dlg.destroy()
+
+    def on_failure(err):
+        """Ошибка авторизации: если окно ещё открыто и поток не отменялся —
+        вернуть кнопку в активное состояние и показать ошибку в статусе."""
+        try:
+            alive = bool(dlg.winfo_exists())
+        except tk.TclError:
+            alive = False
+        if alive and not stop_event.is_set():
+            lbl_status.config(text=_tr(loc, "gdrive.auth_err", err=str(err)))
+            btn_browser.config(state="normal")
+
+    def on_success(bundle):
+        """Авторизация прошла: сохранить bundle токенов и закрыть диалог."""
+        err = save_gdrive_bundle(bundle)
+        if err:
+            on_failure(f"GDrive: {err}")
+            return
+        dlg.destroy()
+        on_connected()
+
+    def start_flow():
+        """Запустить OAuth-поток в фоне; обновления UI — только через after."""
+        client_id = entry_id.get().strip()
+        client_secret = entry_sec.get().strip()
+        if not client_id:
+            show_message(dlg, pal, _tr(loc, "gdrive.connect_title"),
+                         _tr(loc, "gdrive.no_client_id"), loc=loc)
+            return
+        # поля учётных данных отображались — запоминаем введённые значения
+        update_settings({"gdrive_client_id": client_id,
+                         "gdrive_client_secret": client_secret})
+        btn_browser.config(state="disabled")
+        lbl_status.config(text=_tr(loc, "gdrive.waiting_browser"))
+
+        def worker():
+            """Фоновая работа: полный PKCE-поток; результат — в UI-поток."""
+            try:
+                bundle = start_oauth_pkce_flow(
+                    client_id=client_id, client_secret=client_secret,
+                    stop_event=stop_event)
+            except Exception as exc:  # ValueError/TimeoutError/RuntimeError/OSError
+                dlg.after(0, lambda e=exc: on_failure(e))
+                return
+            dlg.after(0, lambda: on_success(bundle))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # акцентная кнопка запуска авторизации (tk.Button — перекрашивается темой)
+    btn_browser = tk.Button(dlg, text=_tr(loc, "gdrive.btn_browser"),
+                            command=start_flow)
+    btn_browser.pack(anchor="w", padx=12, pady=(0, 8))
+
+    # нижняя панель кнопок справа: отмена крайняя справа (стандарт Windows)
+    btn_bar = ttk.Frame(dlg)
+    btn_bar.pack(side="bottom", fill="x", padx=12, pady=10)
+    ttk.Button(btn_bar, text=_tr(loc, "dlg.btn.cancel"),
+               command=cancel).pack(side="right")
+
+    dlg.protocol("WM_DELETE_WINDOW", cancel)  # крестик — отмена с остановкой потока
+    dlg.bind("<Return>", lambda e: start_flow())
+    dlg.bind("<Escape>", lambda e: cancel())  # Esc — отмена (v51-стиль)
+
+    # автоподбор размера окна по содержимому — всё вмещается без обрезания
+    dlg.update_idletasks()
+    center_dialog(root, dlg)
+    retheme_dialog(dlg, pal)
+    # после перекраски темы вернуть акцентной кнопке цвета выделения темы
+    btn_browser.config(bg=pal["select_bg"], fg=pal["select_fg"],
+                       activebackground=pal["select_bg"],
+                       activeforeground=pal["select_fg"])
+
+
 def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
                      on_connect: Callable[[], None],
                      loc=None) -> None:
@@ -781,8 +929,11 @@ def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
     устроено (локальное хранение + синхронизация с папкой /NotesPPK), и
     предлагает подключить аккаунт; «Позже» / Esc / крестик — закрыть без
     подключения (приложение работает как раньше, баннер «Диск не подключён»).
-    При нажатии «Подключить Яндекс Диск…» окно закрывается и вызывается
-    on_connect (в приложении это открывает обычный диалог ввода токена)."""
+    С шага 3.2 предлагает выбрать облако (Яндекс Диск / Google Drive): для
+    русского интерфейса по умолчанию — Яндекс Диск, иначе — Google Drive;
+    выбранный провайдер сохраняется через set_cloud_provider_id. При
+    нажатии «Подключить…» окно закрывается и вызывается on_connect (в
+    приложении это открывает диалог подключения выбранного облака)."""
     dlg = tk.Toplevel(root)
     dlg.title(_tr(loc, "dlg.first_run.title"))
     dlg.transient(root)
@@ -792,8 +943,8 @@ def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
         dlg.iconbitmap(ICON_FILE)
     except tk.TclError:
         pass
-    dlg.geometry("520x250")
-    center_dialog(root, dlg, 520, 250)
+    dlg.geometry("520x340")
+    center_dialog(root, dlg, 520, 340)
 
     ttk.Label(
         dlg,
@@ -803,15 +954,208 @@ def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
         wraplength=480, justify="left", font=FONT_DIALOG_LABEL,
     ).pack(anchor="w", padx=14, pady=(14, 10))
 
+    # выбор облачного провайдера (шаг 3.2): для русского интерфейса по
+    # умолчанию — Яндекс Диск, иначе — Google Drive. Значение языка: у
+    # LocalizationManager язык хранится в «current», «lang» — на будущее.
+    lang = getattr(loc, "lang", None) or getattr(loc, "current", "ru")
+    var_provider = tk.StringVar(
+        value=PROVIDER_YANDEX if lang == "ru" else PROVIDER_GDRIVE)
+
+    ttk.Label(dlg, text=_tr(loc, "wizard.choose_cloud"),
+              font=FONT_DIALOG_LABEL).pack(anchor="w", padx=14, pady=(0, 4))
+    rb_frame = tk.Frame(dlg)
+    rb_frame.pack(anchor="w", padx=14, pady=(0, 8))
+    for pid, key in ((PROVIDER_YANDEX, "cloud.yandex"),
+                     (PROVIDER_GDRIVE, "cloud.gdrive")):
+        # tk.Radiobutton красим палитрой явно: retheme_dialog их не трогает
+        tk.Radiobutton(
+            rb_frame, text=_tr(loc, key), variable=var_provider, value=pid,
+            bg=pal["win_bg"], fg=pal["win_fg"],
+            activebackground=pal["win_bg"], activeforeground=pal["win_fg"],
+            selectcolor=pal["entry_bg"],
+            font=FONT_DIALOG_LABEL, anchor="w",
+        ).pack(anchor="w", fill="x")
+
+    def connect_and_close():
+        """Запомнить выбранный провайдер и открыть диалог подключения."""
+        set_cloud_provider_id(var_provider.get())
+        dlg.destroy()
+        on_connect()
+
     # нижняя панель кнопок справа: действие слева, отмена справа (стандарт Windows)
     btn_bar = ttk.Frame(dlg)
     btn_bar.pack(side="bottom", fill="x", padx=14, pady=10)
     ttk.Button(btn_bar, text=_tr(loc, "dlg.btn.later"),
                command=lambda: dlg.destroy()).pack(side="right")
     ttk.Button(btn_bar, text=_tr(loc, "dlg.first_run.btn.connect"),
-               command=lambda: (dlg.destroy(), on_connect())).pack(
-        side="right", padx=(0, 8))
+               command=connect_and_close).pack(side="right", padx=(0, 8))
 
-    dlg.bind("<Return>", lambda e: (dlg.destroy(), on_connect()))
+    dlg.bind("<Return>", lambda e: connect_and_close())
     dlg.bind("<Escape>", lambda e: dlg.destroy())  # v51-стиль: Esc — отложить
     retheme_dialog(dlg, pal)
+# ---------- E2E-шифрование: мастер-пароль (шаг 4.3) ----------
+
+def _e2e_error_label(frm: tk.Misc, pal: Dict[str, str]) -> ttk.Label:
+    """Красная строка ошибок диалога мастер-пароля (цвет из темы:
+    banner_red_fg — тёмно-красный во всех трёх темах)."""
+    return ttk.Label(frm, text="",
+                     foreground=pal.get("banner_red_fg", "#8a1f1f"))
+
+
+def e2e_setup_dialog(root: tk.Misc, pal: Dict[str, str],
+                     loc=None) -> Optional[str]:
+    """Модальный ввод мастер-пароля для включения E2E-шифрования (NPPK1).
+    Два поля (пароль и подтверждение) со звёздочками, чекбокс показа
+    пароля; проверка минимальной длины (e2e.pwd_short) и совпадения полей
+    (e2e.pwd_mismatch) — при ошибке диалог остаётся открыт, текст ошибки
+    показывается под чекбоксом. Стиль — как в ask_name/ask_confirm:
+    Toplevel + transient + grab_set, иконка, Enter — ОК, Esc и крестик —
+    отмена, «Отмена» крайняя справа. Возвращает введённый пароль
+    или None при отмене."""
+    win = tk.Toplevel(root)
+    win.title(_tr(loc, "e2e.setup_title"))
+    win.transient(root)
+    win.resizable(False, False)
+    win.grab_set()
+    try:
+        win.iconbitmap(ICON_FILE)   # иконка как у главного окна
+    except (tk.TclError, OSError):
+        pass
+    frm = ttk.Frame(win, padding=12)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=_tr(loc, "e2e.setup_desc"), wraplength=380,
+              justify="left").pack(anchor="w")
+    ttk.Label(frm, text=_tr(loc, "e2e.pwd_lbl")).pack(anchor="w",
+                                                      pady=(10, 0))
+    pwd1 = ttk.Entry(frm, width=40, show="*")
+    pwd1.pack(fill="x", pady=(2, 6))
+    ttk.Label(frm, text=_tr(loc, "e2e.pwd_confirm_lbl")).pack(anchor="w")
+    pwd2 = ttk.Entry(frm, width=40, show="*")
+    pwd2.pack(fill="x", pady=(2, 6))
+    show_var = tk.BooleanVar(value=False)
+    # tk.Checkbutton красим палитрой явно: retheme_dialog их не трогает
+    chk = tk.Checkbutton(frm, text=_tr(loc, "e2e.show_pwd"),
+                         variable=show_var,
+                         bg=pal["win_bg"], fg=pal["win_fg"],
+                         activebackground=pal["win_bg"],
+                         activeforeground=pal["win_fg"],
+                         selectcolor=pal["entry_bg"])
+    chk.pack(anchor="w")
+
+    def toggle_show():
+        mode = "" if show_var.get() else "*"
+        pwd1.config(show=mode)
+        pwd2.config(show=mode)
+    show_var.trace_add("write", lambda *_a: toggle_show())
+
+    err = _e2e_error_label(frm, pal)
+    err.pack(anchor="w", pady=(4, 0))
+    result = {"value": None}
+
+    def ok(_e=None):
+        pwd = pwd1.get()
+        if len(pwd) < 4:
+            err.config(text=_tr(loc, "e2e.pwd_short"))
+            return "break"
+        if pwd != pwd2.get():
+            err.config(text=_tr(loc, "e2e.pwd_mismatch"))
+            return "break"
+        result["value"] = pwd
+        win.grab_release()
+        win.destroy()
+        return "break"
+
+    def cancel(_e=None):
+        win.grab_release()
+        win.destroy()
+
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", cancel)
+    row = ttk.Frame(frm)
+    row.pack(fill="x", pady=(10, 0))
+    # порядок pack — сначала «Отмена» (крайняя справа), затем «ОК» слева:
+    # стандарт Windows [ОК] [Отмена], как в остальных диалогах
+    ttk.Button(row, text=_tr(loc, "dlg.btn.cancel"),
+               command=cancel).pack(side="right")
+    ttk.Button(row, text=_tr(loc, "dlg.btn.ok"),
+               command=ok).pack(side="right", padx=(0, 6))
+    win.protocol("WM_DELETE_WINDOW", cancel)
+    pwd1.focus_set()
+    retheme_dialog(win, pal)
+    center_dialog(root, win)
+    win.wait_window(win)
+    root.focus_set()  # фокус назад в главное окно после диалога
+    return result["value"]
+
+
+def e2e_unlock_dialog(root: tk.Misc, pal: Dict[str, str],
+                      invalid: bool = False, loc=None) -> Optional[str]:
+    """Модальный ввод мастер-пароля для расшифровки облачных заметок
+    (шаг 4.3). invalid=True — под полем показывается предупреждение
+    e2e.invalid_pwd (повторный ввод после неверного пароля). Пустой
+    ввод не принимается (диалог остаётся открыт). Стиль — как у
+    e2e_setup_dialog. Возвращает непустой пароль или None при отмене."""
+    win = tk.Toplevel(root)
+    win.title(_tr(loc, "e2e.unlock_title"))
+    win.transient(root)
+    win.resizable(False, False)
+    win.grab_set()
+    try:
+        win.iconbitmap(ICON_FILE)
+    except (tk.TclError, OSError):
+        pass
+    frm = ttk.Frame(win, padding=12)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=_tr(loc, "e2e.unlock_desc"), wraplength=380,
+              justify="left").pack(anchor="w")
+    ttk.Label(frm, text=_tr(loc, "e2e.pwd_lbl")).pack(anchor="w",
+                                                      pady=(10, 0))
+    pwd1 = ttk.Entry(frm, width=40, show="*")
+    pwd1.pack(fill="x", pady=(2, 6))
+    show_var = tk.BooleanVar(value=False)
+    chk = tk.Checkbutton(frm, text=_tr(loc, "e2e.show_pwd"),
+                         variable=show_var,
+                         bg=pal["win_bg"], fg=pal["win_fg"],
+                         activebackground=pal["win_bg"],
+                         activeforeground=pal["win_fg"],
+                         selectcolor=pal["entry_bg"])
+    chk.pack(anchor="w")
+
+    def toggle_show():
+        pwd1.config(show="" if show_var.get() else "*")
+    show_var.trace_add("write", lambda *_a: toggle_show())
+
+    err = _e2e_error_label(frm, pal)
+    if invalid:
+        err.config(text=_tr(loc, "e2e.invalid_pwd"))
+    err.pack(anchor="w", pady=(4, 0))
+    result = {"value": None}
+
+    def ok(_e=None):
+        pwd = pwd1.get()
+        if not pwd:
+            return "break"  # пустой ввод не принимаем — диалог остаётся
+        result["value"] = pwd
+        win.grab_release()
+        win.destroy()
+        return "break"
+
+    def cancel(_e=None):
+        win.grab_release()
+        win.destroy()
+
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", cancel)
+    row = ttk.Frame(frm)
+    row.pack(fill="x", pady=(10, 0))
+    ttk.Button(row, text=_tr(loc, "dlg.btn.cancel"),
+               command=cancel).pack(side="right")
+    ttk.Button(row, text=_tr(loc, "dlg.btn.ok"),
+               command=ok).pack(side="right", padx=(0, 6))
+    win.protocol("WM_DELETE_WINDOW", cancel)
+    pwd1.focus_set()
+    retheme_dialog(win, pal)
+    center_dialog(root, win)
+    win.wait_window(win)
+    root.focus_set()
+    return result["value"]

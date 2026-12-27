@@ -171,6 +171,16 @@ LONG_TEXT_KEYS: Tuple[str, ...] = (
     "banner.update_downloaded",
     "banner.update_local_kept",
     "banner.update_local_saved",
+    # Шаг 3.1: мульти-облако — выбор и подключение провайдеров
+    "cloud.switch_confirm",
+    "gdrive.connect_desc",
+    # Шаг 3.4b: очистка прежнего облака при переключении и отключении
+    "cloud.cleanup_after_switch_msg",
+    "cloud.disconnect_msg",
+    # Шаг 4.3: E2E-шифрование заметок в облаке (NPPK1)
+    "e2e.setup_desc",
+    "e2e.unlock_desc",
+    "e2e.disable_confirm",
 )
 
 
@@ -601,6 +611,80 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             "msg.btn.create": "Создать",
             "msg.btn.rename": "Переименовать",
+            # ---- Облако и синхронизация (шаг 3.1: мульти-облако) ----
+            "cloud.yandex": "Яндекс Диск",
+            "cloud.gdrive": "Google Drive",
+            "cloud.menu_title": "Облако и синхронизация",
+            "cloud.current_fmt": "Активное облако: {name}",
+            "cloud.switch_to_yandex": "Переключить на Яндекс Диск",
+            "cloud.switch_to_gdrive": "Переключить на Google Drive",
+            "cloud.switch_title": "Смена облачного хранилища",
+            "cloud.switch_confirm": (
+                "Переключить синхронизацию на {name}?\n\n"
+                "Локальные заметки сохранятся. История синхронизации с "
+                "прежним облаком будет сброшена, затем откроется окно "
+                "подключения."
+            ),
+            "cloud.connect_item": "Подключить {name}…",
+            "cloud.reconnect_item": "Переподключить {name}…",
+            # ---- Очистка прежнего облака (шаг 3.4b) ----
+            "cloud.cleanup_title": "Очистка прежнего облака",
+            "cloud.cleanup_after_switch_msg": (
+                "Новое облако подключено. Удалить файл заметок и данные "
+                "входа из прежнего облака ({name})?"
+            ),
+            "cloud.disconnect_msg": (
+                "Отключить синхронизацию с {name}?\n\n"
+                "Удалить также файл заметок из облака?"
+            ),
+            "cloud.btn_keep": "Оставить копию",
+            "cloud.btn_delete_remote": "Удалить из облака",
+            "cloud.cleanup_err": (
+                "Локальный вход очищен, но удалить файл из {name} не удалось: {err}"
+            ),
+            # ---- E2E-шифрование в облаке (шаг 4.3) ----
+            "e2e.menu_enable": "Включить шифрование облака…",
+            "e2e.menu_disable": "Отключить шифрование облака…",
+            "e2e.setup_title": "Шифрование заметок в облаке",
+            "e2e.setup_desc": (
+                "Задайте мастер-пароль для шифрования заметок в облаке "
+                "(формат NPPK1). На этом ПК пароль сохранится в защищённом "
+                "хранилище Windows. Запомните его — без пароля открыть "
+                "заметки на другом устройстве невозможно."
+            ),
+            "e2e.pwd_lbl": "Мастер-пароль:",
+            "e2e.pwd_confirm_lbl": "Подтвердите пароль:",
+            "e2e.show_pwd": "Показать пароль",
+            "e2e.pwd_short": "Пароль должен содержать минимум 4 символа.",
+            "e2e.pwd_mismatch": "Введённые пароли не совпадают.",
+            "e2e.unlock_title": "Требуется мастер-пароль",
+            "e2e.unlock_desc": (
+                "Заметки в облаке зашифрованы. Введите мастер-пароль для "
+                "расшифровки:"
+            ),
+            "e2e.invalid_pwd": "Неверный мастер-пароль. Попробуйте ещё раз.",
+            "e2e.disable_title": "Отключение шифрования",
+            "e2e.disable_confirm": (
+                "Отключить шифрование в облаке?\n\n"
+                "Заметки будут выгружены в открытом виде (notes_data.json), "
+                "а зашифрованный файл удалён из облака."
+            ),
+            "e2e.enabled_ok": "Шифрование облака включено.",
+            "e2e.disabled_ok": "Шифрование облака отключено.",
+            "wizard.choose_cloud": "Выберите облачное хранилище:",
+            # ---- Подключение Google Drive (шаг 3.1) ----
+            "gdrive.connect_title": "Подключение Google Drive",
+            "gdrive.connect_desc": (
+                "Заметки будут храниться в скрытой папке приложения на "
+                "вашем Google Диске (appDataFolder)."
+            ),
+            "gdrive.btn_browser": "Войти через Google…",
+            "gdrive.waiting_browser": "Ожидание подтверждения в браузере…",
+            "gdrive.client_id_lbl": "Google Client ID (Desktop):",
+            "gdrive.client_secret_lbl": "Client Secret (если требуется):",
+            "gdrive.no_client_id": "Укажите Google Client ID для подключения.",
+            "gdrive.auth_ok": "Google Drive успешно подключён.",
+            "gdrive.auth_err": "Ошибка авторизации Google: {err}",
         },
     },
     "en": {
@@ -989,6 +1073,80 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             "msg.btn.create": "Create",
             "msg.btn.rename": "Rename",
+            # ---- Cloud & sync (step 3.1: multi-cloud) ----
+            "cloud.yandex": "Yandex Disk",
+            "cloud.gdrive": "Google Drive",
+            "cloud.menu_title": "Cloud & Sync",
+            "cloud.current_fmt": "Active cloud: {name}",
+            "cloud.switch_to_yandex": "Switch to Yandex Disk",
+            "cloud.switch_to_gdrive": "Switch to Google Drive",
+            "cloud.switch_title": "Switch Cloud Storage",
+            "cloud.switch_confirm": (
+                "Switch sync to {name}?\n\n"
+                "Local notes will be kept. Sync state for the previous "
+                "cloud will be reset, then the connection dialog will "
+                "open."
+            ),
+            "cloud.connect_item": "Connect {name}…",
+            "cloud.reconnect_item": "Reconnect {name}…",
+            # ---- Previous cloud cleanup (step 3.4b) ----
+            "cloud.cleanup_title": "Previous Cloud Cleanup",
+            "cloud.cleanup_after_switch_msg": (
+                "New cloud connected. Delete notes file and login data "
+                "from the previous cloud ({name})?"
+            ),
+            "cloud.disconnect_msg": (
+                "Disconnect sync from {name}?\n\n"
+                "Also delete the notes file from the cloud?"
+            ),
+            "cloud.btn_keep": "Keep Copy",
+            "cloud.btn_delete_remote": "Delete from Cloud",
+            "cloud.cleanup_err": (
+                "Local login cleared, but failed to delete file from {name}: {err}"
+            ),
+            # ---- Cloud encryption (step 4.3) ----
+            "e2e.menu_enable": "Enable Cloud Encryption…",
+            "e2e.menu_disable": "Disable Cloud Encryption…",
+            "e2e.setup_title": "Cloud Notes Encryption",
+            "e2e.setup_desc": (
+                "Set a master password to encrypt notes in the cloud "
+                "(NPPK1 format). On this PC it is stored in Windows "
+                "protected storage. Remember it — notes cannot be "
+                "decrypted on another device without it."
+            ),
+            "e2e.pwd_lbl": "Master password:",
+            "e2e.pwd_confirm_lbl": "Confirm password:",
+            "e2e.show_pwd": "Show password",
+            "e2e.pwd_short": "Password must be at least 4 characters.",
+            "e2e.pwd_mismatch": "Passwords do not match.",
+            "e2e.unlock_title": "Master Password Required",
+            "e2e.unlock_desc": (
+                "Cloud notes are encrypted. Enter the master password "
+                "to decrypt:"
+            ),
+            "e2e.invalid_pwd": "Incorrect master password. Please try again.",
+            "e2e.disable_title": "Disable Encryption",
+            "e2e.disable_confirm": (
+                "Disable cloud encryption?\n\n"
+                "Notes will be uploaded unencrypted (notes_data.json), "
+                "and the encrypted file will be deleted from the cloud."
+            ),
+            "e2e.enabled_ok": "Cloud encryption enabled.",
+            "e2e.disabled_ok": "Cloud encryption disabled.",
+            "wizard.choose_cloud": "Choose cloud storage:",
+            # ---- Google Drive connection (step 3.1) ----
+            "gdrive.connect_title": "Connect Google Drive",
+            "gdrive.connect_desc": (
+                "Notes will be stored in a hidden app folder on your "
+                "Google Drive (appDataFolder)."
+            ),
+            "gdrive.btn_browser": "Sign in with Google…",
+            "gdrive.waiting_browser": "Waiting for browser authorization…",
+            "gdrive.client_id_lbl": "Google Client ID (Desktop):",
+            "gdrive.client_secret_lbl": "Client Secret (if required):",
+            "gdrive.no_client_id": "Enter Google Client ID to connect.",
+            "gdrive.auth_ok": "Google Drive connected successfully.",
+            "gdrive.auth_err": "Google authorization error: {err}",
         },
     },
 }

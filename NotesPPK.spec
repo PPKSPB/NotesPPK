@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['note_app_v58.py'],
+    ['note_app_v59.py'],
     pathex=[],
     binaries=[],
     datas=[('totoro.ico', '.')],

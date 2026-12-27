@@ -36,6 +36,8 @@ from config import (
     DATA_FILE, OLD_DATA_FILE, TOKEN_FILE, SYNC_FILE, SETTINGS_FILE,
     BACKUP_FILES, SNAPSHOT_DIR, SNAPSHOT_KEEP,
     BASE_DIR, DATA_DIR, IS_PORTABLE,
+    PROVIDER_YANDEX, PROVIDER_GDRIVE, DEFAULT_CLOUD_PROVIDER, GDRIVE_TOKEN_FILE,
+    GDRIVE_SYNC_FILE, E2E_KEY_FILE,
 )
 
 # Кольцо резервных копий данных — BACKUP_FILES в config.py.
@@ -161,6 +163,57 @@ def update_settings(updates: Dict[str, Any]) -> None:
     else:
         settings = dict(updates)
     save_settings(settings)
+
+
+def get_cloud_provider_id() -> str:
+    """Возвращает идентификатор выбранного облачного провайдера
+    ("yandex" или "gdrive"). Если в настройках нет ключа «cloud_provider»
+    или сохранено неизвестное значение — возвращается DEFAULT_CLOUD_PROVIDER."""
+    settings = load_settings()
+    provider = settings.get("cloud_provider") if isinstance(settings, dict) else None
+    if provider not in (PROVIDER_YANDEX, PROVIDER_GDRIVE):
+        return DEFAULT_CLOUD_PROVIDER
+    return provider
+
+
+def set_cloud_provider_id(provider_id: str) -> None:
+    """Сохраняет выбранный облачный провайдер в настройки. Недопустимое
+    значение (не "yandex" и не "gdrive") игнорируется — настройки не меняются."""
+    if provider_id not in (PROVIDER_YANDEX, PROVIDER_GDRIVE):
+        return
+    update_settings({"cloud_provider": provider_id})
+
+
+def _token_file_for(provider_id: Optional[str] = None) -> str:
+    """Файл токена провайдера: у Google Drive — gdrive_token.json,
+    у Яндекс Диска (и по умолчанию для активного провайдера) — yd_token.json.
+    provider_id=None — активный провайдер из настроек."""
+    pid = provider_id or get_cloud_provider_id()
+    return GDRIVE_TOKEN_FILE if pid == PROVIDER_GDRIVE else TOKEN_FILE
+
+
+def _sync_file_for(provider_id: Optional[str] = None) -> str:
+    """Файл состояния синхронизации провайдера (шаг 3.4a): у Google Drive —
+    notes_sync_gdrive.json, у Яндекс Диска (и по умолчанию для активного
+    провайдера) — notes_sync.json (100% обратная совместимость).
+    provider_id=None — активный провайдер из настроек."""
+    pid = provider_id or get_cloud_provider_id()
+    return GDRIVE_SYNC_FILE if pid == PROVIDER_GDRIVE else SYNC_FILE
+
+
+def switch_cloud_provider(new_provider: str) -> bool:
+    """Переключает облачного провайдера. Возвращает False, если значение
+    недопустимо или провайдер уже активен; иначе сохраняет выбор.
+    Шаг 3.4a: файлы состояния синхронизации больше не удаляются — каждый
+    провайдер хранит свой бейзлайн (notes_sync.json / notes_sync_gdrive.json)
+    и при возврате на старый провайдер трёхстороннее слияние работает корректно.
+    notes_data.json и файлы токенов не трогаются."""
+    if new_provider not in (PROVIDER_YANDEX, PROVIDER_GDRIVE):
+        return False
+    if new_provider == get_cloud_provider_id():
+        return False
+    set_cloud_provider_id(new_provider)
+    return True
 
 
 # ---------- данные: кольцо копий, снимки, атомарная запись ----------
@@ -367,12 +420,13 @@ def _baseline_snapshot(data: Any) -> Dict[str, List[Any]]:
     return snap
 
 
-# ---------- состояние синхронизации: notes_sync.json ----------
+# ---------- состояние синхронизации: notes_sync.json / notes_sync_gdrive.json ----------
 
-def load_sync_info() -> Dict[str, Any]:
-    """Читает notes_sync.json; при любой проблеме — пустой словарь."""
+def load_sync_info(provider_id: Optional[str] = None) -> Dict[str, Any]:
+    """Читает файл состояния синхронизации провайдера (_sync_file_for;
+    None — активный провайдер); при любой проблеме — пустой словарь."""
     try:
-        with open(SYNC_FILE, "r", encoding="utf-8") as f:
+        with open(_sync_file_for(provider_id), "r", encoding="utf-8") as f:
             info = json.load(f)
         return info if isinstance(info, dict) else {}
     except (FileNotFoundError, OSError, json.JSONDecodeError):
@@ -380,26 +434,28 @@ def load_sync_info() -> Dict[str, Any]:
 
 
 def save_sync_info(info: Dict[str, Any],
-                   data: Optional[List[Dict[str, Any]]] = None) -> None:
-    """Сохранить состояние синхронизации. С данными (v50) — обновить снимок
-    заметок (базовую линию) из переданной базы.
-    v55: вместе со снимком сохраняется список имён ВСЕХ разделов (включая
-    пустые) — по ключам заметок пустые разделы не видны, и без этого списка
-    их удаление на другой машине невозможно отследить."""
+                   data: Optional[List[Dict[str, Any]]] = None,
+                   provider_id: Optional[str] = None) -> None:
+    """Сохранить состояние синхронизации (файл — _sync_file_for(provider_id)).
+    С данными (v50) — обновить снимок заметок (базовую линию) из переданной
+    базы. v55: вместе со снимком сохраняется список имён ВСЕХ разделов
+    (включая пустые) — по ключам заметок пустые разделы не видны, и без этого
+    списка их удаление на другой машине невозможно отследить."""
     ensure_data_dir()
+    sync_file = _sync_file_for(provider_id)
     if data is not None:
         info = dict(info)
         info["notes_baseline"] = _baseline_snapshot(data)
         info["sections_baseline"] = [s.get("name", "")
                                      for s in _iter_sections(data)
                                      if s.get("name")]
-    tmp_path = f"{SYNC_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
+    tmp_path = f"{sync_file}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
     try:
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())  # данные дойдут до диска до замены
-        os.replace(tmp_path, SYNC_FILE)  # атомарная замена целевого файла
+        os.replace(tmp_path, sync_file)  # атомарная замена целевого файла
     except OSError:
         try:
             os.remove(tmp_path)
@@ -500,14 +556,16 @@ def dpapi_unprotect(stored: str) -> str:
 
 # ---------- токен Яндекс Диска: yd_token.json ----------
 
-def read_token() -> Optional[str]:
-    """Читает OAuth-токен; если файла нет или он пуст — None.
+def read_token(provider_id: Optional[str] = None) -> Optional[str]:
+    """Читает OAuth-токен провайдера (None — активный); если файла нет или
+    он пуст — None.
 
     Содержимое с префиксом 'DPAPI1:' расшифровывается (пустая расшифровка —
     None). Старый открытый токен v56 (без префикса) автоматически мигрируется
     в шифртекст и возвращается как есть."""
+    path = _token_file_for(provider_id)
     try:
-        with open(TOKEN_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             raw = f.read().strip()
     except (FileNotFoundError, OSError):
         return None
@@ -517,24 +575,25 @@ def read_token() -> Optional[str]:
         token = dpapi_unprotect(raw)
         return token if token else None
     # открытый токен v56: молча переходим на шифрованный формат
-    save_token(raw)
+    save_token(raw, provider_id)
     return raw
 
 
-def save_token(token: str) -> Optional[str]:
-    """Записывает OAuth-токен (на Windows — шифрованным через DPAPI,
-    атомарно: временный файл + flush/fsync + os.replace). При успехе
-    возвращает None; при ошибке — текст OSError (интерфейс показывает его
-    пользователю)."""
+def save_token(token: str, provider_id: Optional[str] = None) -> Optional[str]:
+    """Записывает OAuth-токен провайдера (None — активный): на Windows —
+    шифрованным через DPAPI, атомарно (временный файл + flush/fsync +
+    os.replace). При успехе возвращает None; при ошибке — текст OSError
+    (интерфейс показывает его пользователю)."""
     ensure_data_dir()
-    tmp_path = f"{TOKEN_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
+    path = _token_file_for(provider_id)
+    tmp_path = f"{path}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
     try:
         encrypted = dpapi_protect(token.strip())
         with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(encrypted)
             f.flush()
             os.fsync(f.fileno())  # данные дойдут до диска до замены
-        os.replace(tmp_path, TOKEN_FILE)  # атомарная замена целевого файла
+        os.replace(tmp_path, path)  # атомарная замена целевого файла
         return None
     except OSError as e:
         try:
@@ -544,10 +603,74 @@ def save_token(token: str) -> Optional[str]:
         return str(e)
 
 
-def remove_credentials() -> None:
-    """Удаляет токен и состояние синхронизации (отключение Диска);
-    отсутствие файлов не ошибка."""
-    for path in (TOKEN_FILE, SYNC_FILE):
+# ---------- мастер-пароль E2E: e2e_key.json (шаг 4.1) ----------
+# Пароль шифруется тем же DPAPI, что и токены облака; запись атомарная
+# (временный файл + flush/fsync + os.replace) — как у save_token.
+
+def save_e2e_password(password: str) -> Optional[str]:
+    """Записывает мастер-пароль E2E: шифрует через DPAPI и атомарно кладёт
+    в E2E_KEY_FILE. При успехе возвращает None; при ошибке — текст OSError
+    (интерфейс показывает его пользователю)."""
+    ensure_data_dir()
+    tmp_path = f"{E2E_KEY_FILE}.{os.getpid()}.tmp"  # PID в имени — процессы не пересекаются
+    try:
+        encrypted = dpapi_protect(password)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(encrypted)
+            f.flush()
+            os.fsync(f.fileno())  # данные дойдут до диска до замены
+        os.replace(tmp_path, E2E_KEY_FILE)  # атомарная замена целевого файла
+        return None
+    except OSError as e:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass   # временный файл не остаётся мусором
+        return str(e)
+
+
+def read_e2e_password() -> Optional[str]:
+    """Читает мастер-пароль E2E из E2E_KEY_FILE; если файла нет, он пуст или
+    расшифровка DPAPI не удалась — None."""
+    try:
+        with open(E2E_KEY_FILE, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+    except (FileNotFoundError, OSError):
+        return None
+    if not raw:
+        return None
+    password = dpapi_unprotect(raw)
+    return password if password else None
+
+
+def remove_e2e_password() -> None:
+    """Безопасно удаляет E2E_KEY_FILE (отключение E2E); отсутствие файла —
+    не ошибка."""
+    try:
+        os.remove(E2E_KEY_FILE)
+    except OSError:
+        pass
+
+
+# ---------- флаг E2E в настройках: app_settings.json (шаг 4.1) ----------
+
+def is_e2e_enabled() -> bool:
+    """Включено ли E2E-шифрование (ключ «e2e_enabled» в app_settings.json;
+    по умолчанию выключено)."""
+    return bool(load_settings().get("e2e_enabled", False))
+
+
+def set_e2e_enabled(enabled: bool) -> None:
+    """Сохраняет флаг E2E-шифрования в настройки точечным обновлением."""
+    update_settings({"e2e_enabled": bool(enabled)})
+
+
+def remove_credentials(provider_id: Optional[str] = None) -> None:
+    """Удаляет токен и состояние синхронизации провайдера (отключение Диска);
+    отсутствие файлов не ошибка. provider_id=None — активный провайдер из
+    настроек (шаг 3.4a: файлы выбираются по провайдеру — _token_file_for и
+    _sync_file_for)."""
+    for path in (_token_file_for(provider_id), _sync_file_for(provider_id)):
         try:
             os.remove(path)
         except OSError:

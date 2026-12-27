@@ -2,7 +2,7 @@
 
 Полная хронологическая история версий проекта. Перенесена из PROJECT.md
 23.12.2026 при закрытии v55. Актуальный статус и дорожная карта —
-в PROJECT.md. Порядок записей — хронологический (v06 → v58).
+в PROJECT.md. Порядок записей — хронологический (v06 → v59).
 
 ## История версий
 
@@ -332,6 +332,58 @@
   диалог заменён на проверенный show_message.
   Итог: v58 закрыта 27.12.2026; структура из 7 модулей, документация
   (README.md, PROJECT.md, SPEC.md, NotesPPK.spec) приведена к релизу.
+
+- v59 — мультиоблако и E2E-шифрование (выпуск 28.12.2026).
+  Точка входа — note_app_v59.py (переименован из note_app_v58.py
+  через git mv); APP_VERSION = «v59». Структура из 9 модулей
+  (строго stdlib + tkinter): config.py, storage.py, sync.py,
+  localization.py, gdrive_oauth.py, e2e_crypto.py, dialogs.py,
+  win_integration.py, note_app_v59.py.
+  Архитектура облачных провайдеров (sync.py):
+  — базовый абстрактный класс CloudProvider — общий транспортный
+    контракт (get_meta / download / upload / delete);
+  — YandexDiskProvider выделен из прежней sync.py — 100% обратная
+    совместимость с существующим yd_token.json и форматом
+    /NotesPPK/notes_data.json на Яндекс.Диске;
+  — GoogleDriveProvider: файл notes_data.json в скрытой папке
+    appDataFolder (spaces=appDataFolder); конфликт версий эмулируется
+    сверкой etag (id:md5Checksum:version) до выгрузки — у Google Drive
+    нет If-Match.
+  OAuth Google Drive (gdrive_oauth.py, чистый stdlib):
+  — поток PKCE (RFC 7636, метод S256): code_verifier/code_challenge +
+    state против CSRF;
+  — одноразовый локальный HTTP-сервер на 127.0.0.1 (http.server) для
+    приёма callback с кодом авторизации;
+  — автообновление access_token по refresh_token;
+  — bundle токенов хранится в DPAPI-хранилище (gdrive_token.json,
+    формат «DPAPI1:» + base64).
+  Выбор облака и переключение:
+  — выбор провайдера в мастере первого запуска;
+  — переключение на лету в меню «Опции → Синхронизация»
+    («Переключиться на Google Drive…» / «Переключиться на
+    Яндекс.Диск…», с подтверждением и опциональной очисткой данных
+    прежнего облака);
+  — раздельные файлы состояния: notes_sync.json (Яндекс.Диск) и
+    notes_sync_gdrive.json (Google Drive).
+  E2E-шифрование облака (e2e_crypto.py, чистый stdlib):
+  — бинарный формат NPPK1 (Encrypt-then-MAC):
+    магия (5) | salt (16) | nonce (16) | шифротекст | tag (32);
+  — вывод ключей PBKDF2-HMAC-SHA256, 200 000 итераций (64 байта:
+    enc_key 32 + mac_key 32); шифрование keystream-XOR на HMAC-SHA256
+    (CTR); 100% совместимо с javax.crypto на Android 11;
+  — шифртекст notes_data.enc в облаке (и на Яндекс.Диске, и на
+    Google Drive); мастер-пароль защищён Windows DPAPI (e2e_key.json)
+    — на своём ПК вводить его при каждом запуске не нужно;
+  — диалоги настройки (e2e_setup_dialog) и разблокировки
+    (e2e_unlock_dialog) — из меню «Опции → Синхронизация».
+  Интерфейс:
+  — пункт «Выход» внизу меню «Опции» — удобный выход при активной
+    опции «Закрывать в трей» (штатный метод _quit_app, тот же, что у
+    пункта «Выход» в меню трея);
+  — расширение встроенных словарей ru/en в localization.py (облака,
+    E2E-шифрование, новые пункты меню).
+  Итог: v59 закрыта 28.12.2026; компиляция всех 9 модулей — «ок»
+  (py_compile).
 
 ## Правила ведения
 

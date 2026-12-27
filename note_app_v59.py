@@ -334,6 +334,7 @@ import webbrowser
 import urllib.parse  # проценты-кодировка ссылок в редакторе; сеть — в sync.py
 import tkinter as tk
 from tkinter import ttk, simpledialog
+from typing import Optional  # шаг 3.4b: аннотация _prev_cloud_pid
 
 # Шаг 1 модульного рефакторинга: глобальные константы, пути, шрифты,
 # темы оформления и тайминги вынесены в модуль config.py (уровень L0).
@@ -341,7 +342,9 @@ from tkinter import ttk, simpledialog
 # в остальном коде менять не нужно.
 from config import (
     _BASE_DIR, DATA_FILE, resource_path, ICON_FILE,
-    APP_VERSION, REMOTE_DIR, REMOTE_PATH, API_ROOT, REQUEST_TIMEOUT,
+    APP_VERSION, REMOTE_DIR, REMOTE_PATH, REMOTE_FILENAME,
+    GDRIVE_REMOTE_FILENAME, E2E_REMOTE_FILENAME,
+    API_ROOT, REQUEST_TIMEOUT,
     SEARCH_PLACEHOLDER, SEARCH_PH_COLOR,
     WINDOW_GEOMETRY, WIN_COL_W_DEFAULT, WIN_COL_W_MIN, WIN_COL_W_MAX,
     MIN_WINDOW_EXTRA_WIDTH, MIN_WINDOW_HEIGHT, LIST_HEIGHT,
@@ -349,6 +352,7 @@ from config import (
     UNDO_LIMIT,
     IDLE_PUSH_MS, REDRAW_MS, SEARCH_RECOUNT_MS, RETRY_PUSH_MS, RETRY_STARTUP_MS,
     IMMEDIATE_PUSH_MS,
+    PROVIDER_YANDEX, PROVIDER_GDRIVE,
     THEMES,
 )
 
@@ -364,7 +368,11 @@ from storage import (
     load_data_raw, validate_data, fill_missing_modified,
     load_sync_info, save_sync_info, read_token,
     remove_credentials,
+    get_cloud_provider_id, switch_cloud_provider,
     _iter_sections, _notes_index, _base_key, _baseline_snapshot,
+    # Шаг 4.3: E2E-шифрование — флаг и мастер-пароль (DPAPI, e2e_key.json)
+    is_e2e_enabled, set_e2e_enabled,
+    save_e2e_password, remove_e2e_password,
 )
 
 # Шаг 3 модульного рефакторинга: сетевое взаимодействие с API Яндекс Диска
@@ -379,6 +387,7 @@ from sync import (
     net_ok, plan_merge, _merge_apply,
     do_download, do_upload, remote_state_for_put,
     run_start_sync, run_pull, run_push,
+    delete_cloud_file,  # шаг 3.4b: удаление файла заметок из прежнего облака
 )
 
 # Шаг 4 модульного рефакторинга: все собственные модальные диалоги
@@ -391,7 +400,8 @@ from sync import (
 from dialogs import (
     ask_name, ask_delete, ask_confirm, ask_summary, ask_conflict,
     ask_delete_conflict, ask_no_baseline, connect_dialog, show_message,
-    show_about, first_run_wizard,
+    show_about, first_run_wizard, gdrive_connect_dialog,
+    e2e_setup_dialog, e2e_unlock_dialog,  # шаг 4.3: мастер-пароль E2E
 )
 
 # v56: интеграция с Windows — системный трей, Single Instance, автозапуск
@@ -740,6 +750,7 @@ class NotesApp:
         self._edit_recount_job = None    # таймер пересчёта поиска после правки (v47)
         self._closing = False          # окно в процессе закрытия
         self._merge_dialog_open = False  # v53: идёт диалог слияния — выгрузки запрещены
+        self._prev_cloud_pid: Optional[str] = None  # шаг 3.4b: прежний провайдер для очистки
         self._link_tags = {}          # теги ссылок в редакторе: имя тега → адрес
         self._edit_session_done = set()  # заметки, уже отмеченные правкой в этой сессии
         self._press_idx = None        # точка нажатия мыши (отличать клик от выделения)
@@ -1177,15 +1188,40 @@ class NotesApp:
         # вызывается и при смене языка (пересборка меню на лету)
         options_menu = tk.Menu(self.options_btn, tearoff=0)
         sync_menu = tk.Menu(options_menu, tearoff=0)
-        sync_menu.add_command(label=self.tr("menu.sync.connect"),
-                              command=lambda: self.root.after(10, self.connect_dialog))
+        # Шаг 3.3 мульти-облако: меню показывает активное облако (неактивный
+        # информационный пункт), подключение выбранного провайдера и переключение
+        # на другой (storage.switch_cloud_provider); подписи — cloud.* (шаг 3.1)
+        pid = get_cloud_provider_id()
+        cloud_name = self.tr("cloud.gdrive" if pid == PROVIDER_GDRIVE
+                             else "cloud.yandex")
+        sync_menu.add_command(
+            label=self.tr("cloud.current_fmt", name=cloud_name),
+            state="disabled")
+        sync_menu.add_command(
+            label=self.tr("cloud.reconnect_item" if read_token(pid)
+                          else "cloud.connect_item", name=cloud_name),
+            command=lambda: self.root.after(10, self.connect_dialog))
         sync_menu.add_command(label=self.tr("menu.sync.now"),
                               command=self.start_sync)
         sync_menu.add_command(label=self.tr("menu.sync.pull"),
                               command=self.pull_from_cloud)
+        # Шаг 4.3: E2E-шифрование заметок в облаке (NPPK1)
+        sync_menu.add_command(
+            label=self.tr("e2e.menu_disable" if is_e2e_enabled()
+                          else "e2e.menu_enable"),
+            command=lambda: self.root.after(10, self._toggle_e2e_encryption))
         sync_menu.add_separator()
         sync_menu.add_command(label=self.tr("menu.sync.disconnect"),
                               command=lambda: self.root.after(10, self.disconnect_disk))
+        # переключение на другой провайдер: подтверждение и сброс бейзлайна
+        other_pid = (PROVIDER_GDRIVE if pid == PROVIDER_YANDEX
+                     else PROVIDER_YANDEX)
+        sync_menu.add_separator()
+        sync_menu.add_command(
+            label=self.tr("cloud.switch_to_gdrive" if pid == PROVIDER_YANDEX
+                          else "cloud.switch_to_yandex"),
+            command=lambda: self.root.after(
+                10, lambda: self._switch_cloud_provider(other_pid)))
         options_menu.add_cascade(label=self.tr("menu.sync"), menu=sync_menu)
 
         self.sort_var = tk.StringVar(value=self.sort_mode)
@@ -1277,6 +1313,13 @@ class NotesApp:
                                  command=lambda: self.root.after(
                                      10, lambda: show_about(
                                          self.root, self._pal, loc=self.loc)))
+
+        # v59: пункт «Выход» в самом низу меню «Опции» — удобный выход
+        # при активной опции «Закрывать в трей» (тот же штатный метод,
+        # что и у пункта «Выход» в контекстном меню трея)
+        options_menu.add_separator()
+        options_menu.add_command(label=self.tr("tray.exit"),
+                                 command=lambda: self.root.after(10, self._quit_app))
 
         self.options_btn.config(menu=options_menu)
 
@@ -3935,6 +3978,12 @@ class NotesApp:
         if getattr(self, "_closing", False):
             return  # окно закрывается: итог закрытия не перебивают события прошлых потоков
         kind, payload = msg
+        # Шаг 4.3: нехватка мастер-пароля при выгрузке (do_upload →
+        # "e2e_password_missing") — тот же сценарий, что и событие
+        # e2e_password: запрашиваем пароль, а не показываем ошибку
+        if kind in ("pushfail", "locked") and payload == "e2e_password_missing":
+            kind = "e2e_password"
+            payload = {"reason": "missing"}
         if kind == "ready":
             # v56: результат выгрузки может прийти словарём
             # {"message", "sent_struct_rev"}; прочие источники «ready»
@@ -4018,8 +4067,26 @@ class NotesApp:
                            self.tr("msg.disk.token_expired.msg"),
                            ok_text=self.tr("msg.disk.token_ok"),
                            loc=self.loc):
-                connect_dialog(self.root, self._pal, self._disk_connected,
-                               loc=self.loc)
+                # шаг 3.3: через обёртку — откроется диалог активного провайдера
+                self.connect_dialog()
+        elif kind == "e2e_password":
+            # Шаг 4.3: в облаке зашифрованные заметки (NPPK1) — спрашиваем
+            # мастер-пароль; верный пароль сохранится в DPAPI-хранилище,
+            # флаг e2e_enabled включится и синхронизация повторится
+            invalid = (isinstance(payload, dict)
+                       and payload.get("reason") == "invalid")
+            self.sync_running = False
+            pwd = e2e_unlock_dialog(self.root, self._pal, invalid=invalid,
+                                    loc=self.loc)
+            if pwd:
+                save_e2e_password(pwd)
+                set_e2e_enabled(True)
+                self.start_sync()
+            else:
+                # отмена: безопасный режим ожидания — синхронизация
+                # не перезапускается, данные остаются локально
+                self._set_editing(False)
+                self._banner_tr("banner.sync_deferred", "gray")
         elif kind == "downloaded":
             default_ts = (os.path.getmtime(DATA_FILE) if os.path.exists(DATA_FILE)
                           else time.time())
@@ -4086,28 +4153,173 @@ class NotesApp:
     # ---------- подключение/отключение Диска ----------
 
     def connect_dialog(self) -> None:
-        """Обёртка для меню «Опции → Синхронизация»: открывает диалог
-        ввода OAuth-токена из dialogs.py (шаг 4). Палитра берётся из
-        активной темы так же, как в других вызовах диалогов."""
-        connect_dialog(self.root, self._pal, self._disk_connected,
-                       loc=self.loc)
+        """Обёртка для меню «Опции → Синхронизация» (шаг 3.3 мульти-облако):
+        открывает диалог подключения активного провайдера — Яндекс Диска
+        (ввод OAuth-токена, dialogs.connect_dialog) или Google Drive
+        (OAuth 2.0 + PKCE в фоновом потоке, dialogs.gdrive_connect_dialog).
+        Палитра берётся из активной темы так же, как в других вызовах."""
+        if get_cloud_provider_id() == PROVIDER_GDRIVE:
+            gdrive_connect_dialog(self.root, self._pal, self._disk_connected,
+                                  loc=self.loc)
+        else:
+            connect_dialog(self.root, self._pal, self._disk_connected,
+                           loc=self.loc)
+
+    def _switch_cloud_provider(self, target_pid: str) -> None:
+        """Шаг 3.3: смена активного облачного провайдера с подтверждением.
+        Во время синхронизации переключение запрещено (бейзлайн и токен могут
+        измениться на середине обмена). При подтверждении
+        storage.switch_cloud_provider сохраняет выбор (шаг 3.4a: файлы
+        состояния у провайдеров раздельные и не удаляются), запоминает
+        прежнего провайдера для очистки (шаг 3.4b), сбрасывает устаревшие
+        флаги синхронизации в памяти и сразу открывает диалог подключения
+        нового провайдера."""
+        if self.sync_running:
+            return  # идёт синхронизация — переключение отложено до её конца
+        target_name = self._cloud_display_name(target_pid)
+        if not ask_confirm(self.root, self._pal,
+                           self.tr("cloud.switch_title"),
+                           self.tr("cloud.switch_confirm", name=target_name),
+                           loc=self.loc):
+            return
+        old_pid = get_cloud_provider_id()  # шаг 3.4b: прежний провайдер
+        if not switch_cloud_provider(target_pid):
+            return  # недопустимое значение или провайдер уже активен
+        # шаг 3.4b: если у прежнего провайдера был действующий токен,
+        # запоминаем его для вопроса об очистке после подключения нового
+        self._prev_cloud_pid = old_pid if read_token(old_pid) else None
+        # флаги синхронизации в памяти: файлы состояния (notes_sync.json /
+        # notes_sync_gdrive.json) у каждого провайдера свои (шаг 3.4a),
+        # сбрасываем только отложенное слияние — у нового провайдера
+        # токена ещё нет
+        self._merge_deferred = False
+        self._set_editing(False)
+        self._banner_tr("banner.no_token", "gray")
+        self.connect_dialog()
+
+    def _cloud_display_name(self, pid: str) -> str:
+        """Отображаемое имя провайдера для диалогов очистки/отключения
+        (шаг 3.4b): «Google Drive» или «Яндекс Диск» по идентификатору."""
+        return self.tr("cloud.gdrive" if pid == PROVIDER_GDRIVE
+                       else "cloud.yandex")
+
+    def _cleanup_cloud_provider(self, pid: str, delete_remote: bool) -> None:
+        """Шаг 3.4b: очистка данных прежнего провайдера. delete_remote=False —
+        сразу стираются только локальные входные данные (remove_credentials);
+        delete_remote=True — файл заметок удаляется из облака в фоновом
+        daemon-потоке (sync.delete_cloud_file), затем в UI-потоке очищаются
+        локальные данные, а при сбое удаления показывается show_message
+        (cloud.cleanup_err)."""
+        if not delete_remote:
+            remove_credentials(pid)
+            return
+
+        def worker():
+            ok, err = delete_cloud_file(pid)
+            self.root.after(0, lambda: self._cleanup_done(pid, ok, err))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _cleanup_done(self, pid: str, ok: bool, err: str) -> None:
+        """Результат удаления из облака (UI-поток, шаг 3.4b): стираем
+        локальные входные данные и сообщаем о сбое удаления файла."""
+        remove_credentials(pid)
+        if not ok:
+            show_message(self.root, self._pal,
+                         self.tr("cloud.cleanup_title"),
+                         self.tr("cloud.cleanup_err",
+                                 name=self._cloud_display_name(pid),
+                                 err=err),
+                         loc=self.loc)
 
     def _disk_connected(self):
         """Callback для dialogs.py (шаг 4): токен сохранён успешно —
-        запуск синхронизации, как в прежнем диалоге connect_dialog."""
+        запуск синхронизации, как в прежнем диалоге connect_dialog.
+        Шаг 3.4b: после переключения провайдера — вопрос об очистке прежнего
+        облака (локальные данные входа + по желанию файл заметок)."""
         self.sync_running = False
         self.start_sync()
+        prev_pid = self._prev_cloud_pid
+        self._prev_cloud_pid = None
+        if (prev_pid and prev_pid != get_cloud_provider_id()
+                and read_token(prev_pid)):
+            def ask_cleanup():
+                # «Нет»/Esc — копия в прежнем облаке и его бейзлайн
+                # сохраняются, стираем только при явном «Да»
+                if ask_confirm(self.root, self._pal,
+                               self.tr("cloud.cleanup_title"),
+                               self.tr("cloud.cleanup_after_switch_msg",
+                                       name=self._cloud_display_name(prev_pid)),
+                               yes_text=self.tr("cloud.btn_delete_remote"),
+                               no_text=self.tr("cloud.btn_keep"),
+                               loc=self.loc):
+                    self._cleanup_cloud_provider(prev_pid, delete_remote=True)
+            self.root.after(200, ask_cleanup)
+
+    def _toggle_e2e_encryption(self):
+        """Шаг 4.3: включение/отключение E2E-шифрования заметок в облаке.
+        Включение: диалог мастер-пароля → сохранение в DPAPI-хранилище
+        (e2e_key.json) → флаг e2e_enabled → полная сверка (создаст
+        notes_data.enc) → с короткой паузой удаление открытого файла из
+        облака. Отключение: подтверждение → сброс флага и пароля →
+        выгрузка открытого notes_data.json → удаление notes_data.enc."""
+        if self.sync_running:
+            return  # идёт синхронизация — переключение отложено
+        if not is_e2e_enabled():
+            pwd = e2e_setup_dialog(self.root, self._pal, loc=self.loc)
+            if not pwd:
+                return  # пользователь отменил ввод
+            err = save_e2e_password(pwd)
+            if err:
+                # DPAPI не сохранил пароль — шифрование не включаем
+                show_message(self.root, self._pal,
+                             self.tr("e2e.setup_title"), err, loc=self.loc)
+                return
+            set_e2e_enabled(True)
+            self._banner_tr("e2e.enabled_ok", "green")
+            if read_token():
+                self.start_sync()  # полная сверка: выгрузит notes_data.enc
+                plain_name = (GDRIVE_REMOTE_FILENAME
+                              if get_cloud_provider_id() == PROVIDER_GDRIVE
+                              else REMOTE_FILENAME)
+
+                def delete_plain():
+                    # короткая пауза: даём выгрузке завершиться, затем
+                    # зачищаем из облака открытый файл (без пароля)
+                    time.sleep(5)
+                    delete_cloud_file(filename=plain_name)
+                threading.Thread(target=delete_plain, daemon=True).start()
+        else:
+            if not ask_confirm(self.root, self._pal,
+                               self.tr("e2e.disable_title"),
+                               self.tr("e2e.disable_confirm"),
+                               loc=self.loc):
+                return  # пользователь отказался от отключения
+            set_e2e_enabled(False)
+            remove_e2e_password()
+            self._banner_tr("e2e.disabled_ok", "green")
+            if read_token():
+                self.start_sync()  # выгрузит открытый notes_data.json
+
+                def delete_enc():
+                    time.sleep(5)  # пауза: открытая версия уже на месте
+                    delete_cloud_file(filename=E2E_REMOTE_FILENAME)
+                threading.Thread(target=delete_enc, daemon=True).start()
 
     def disconnect_disk(self):
         # v55: собственный диалог вместо системного messagebox — единый
         # стиль с остальными окнами (тема, Esc/Enter, иконка)
-        if not ask_confirm(self.root, self._pal,
-                           self.tr("msg.disconnect.title"),
-                           self.tr("msg.disconnect.msg"),
-                           ok_text=self.tr("msg.disconnect.ok"),
-                           loc=self.loc):
-            return
-        remove_credentials()   # storage.py: удалить токен и состояние синхронизации
+        # Шаг 3.4b: один вопрос — отключить и (по желанию Да) удалить
+        # файл заметок из облака; «Оставить копию» стирает только локальный вход
+        pid = get_cloud_provider_id()
+        ans = ask_confirm(self.root, self._pal,
+                          self.tr("msg.disconnect.title"),
+                          self.tr("cloud.disconnect_msg",
+                                  name=self._cloud_display_name(pid)),
+                          yes_text=self.tr("cloud.btn_delete_remote"),
+                          no_text=self.tr("cloud.btn_keep"),
+                          loc=self.loc)
+        self._cleanup_cloud_provider(pid, delete_remote=bool(ans))
         self._set_editing(False)
         self._banner_tr("banner.no_token", "gray")
 
