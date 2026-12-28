@@ -402,7 +402,13 @@ from dialogs import (
     ask_delete_conflict, ask_no_baseline, connect_dialog, show_message,
     show_about, first_run_wizard, gdrive_connect_dialog,
     e2e_setup_dialog, e2e_unlock_dialog,  # шаг 4.3: мастер-пароль E2E
+    import_notes_dialog,  # v60: импорт заметок из Evernote и .txt/.md
 )
+
+# v60: модуль импорта заметок (уровень L2, чистый stdlib): разбор .enex
+# (XML/ENML) и .txt/.md, слияние в структуру notes_data.json. Парсинг
+# выполняется в фоновом потоке, UI-поток трогает только результат.
+from importer import parse_import_file, merge_imported_notes
 
 # v56: интеграция с Windows — системный трей, Single Instance, автозапуск
 # и контроль границ мониторов (win_integration.py; ctypes/winreg, только
@@ -1313,6 +1319,12 @@ class NotesApp:
                                  command=lambda: self.root.after(
                                      10, lambda: show_about(
                                          self.root, self._pal, loc=self.loc)))
+
+        # v60: импорт заметок из Evernote (.enex) и .txt/.md — пункт в меню
+        # «Опции»; подпись через self.tr(), поэтому обновляется при смене языка
+        options_menu.add_command(label=self.tr("menu.import"),
+                                 command=lambda: self.root.after(
+                                     10, self.import_notes))
 
         # v59: пункт «Выход» в самом низу меню «Опции» — удобный выход
         # при активной опции «Закрывать в трей» (тот же штатный метод,
@@ -3226,6 +3238,84 @@ class NotesApp:
         self._remember_last_opened()  # новая заметка открыта — запоминаем пару
         self.editor.focus_force()   # фокус в редактор гарантированно после диалога (v47)
         self._mark_pending()
+
+    def import_notes(self):
+        """v60: импорт заметок из Evernote (.enex) и файлов .txt/.md.
+
+        Диалог собирает параметры (файлы, режим приёмника, теги), разбор
+        выполняется в daemon-потоке (правило: тяжёлые операции вне UI),
+        результат применения — в UI-потоке через root.after. После успеха
+        данные сохраняются штатным write_data_file, дерево разделов и
+        список заметок перестраиваются, изменения помечаются как
+        требующие синхронизации с облаком (_mark_pending -> schedule_push).
+        """
+        self.save_note()  # зафиксировать правки открытой заметки до импорта
+        params = import_notes_dialog(self.root, self._pal,
+                                     current_section=self.current_section or "",
+                                     loc=self.loc)
+        if not params:
+            self.editor.focus_force()
+            return
+        files = params["files"]
+        mode = params["mode"]
+        custom_section = params.get("custom_section", "")
+        include_tags = params.get("include_tags", True)
+
+        def worker():
+            """Фоновый разбор: один битый файл не срывает остальные."""
+            notes, failed = [], []
+            for path in files:
+                parsed = parse_import_file(path, include_tags=include_tags)
+                if parsed:
+                    notes.extend(parsed)
+                else:
+                    failed.append(path)
+            self.root.after(0, lambda: self._apply_import(
+                notes, failed, mode, custom_section))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_import(self, notes, failed, mode, custom_section):
+        """Применяет результат фонового импорта в UI-потоке."""
+        if failed:
+            # показываем первую ошибку; остальные файлы уже обработаны
+            show_message(self.root, self._pal,
+                         self.tr("dlg.import.err_title"),
+                         self.tr("dlg.import.err_msg", path=failed[0]),
+                         loc=self.loc)
+        if not notes:
+            if not failed:
+                show_message(self.root, self._pal,
+                             self.tr("dlg.import.title"),
+                             self.tr("dlg.import.nothing"), loc=self.loc)
+            self.editor.focus_force()
+            return
+        stats = merge_imported_notes(self.data, notes, mode,
+                                     custom_section=custom_section)
+        if not stats["added"]:
+            show_message(self.root, self._pal,
+                         self.tr("dlg.import.title"),
+                         self.tr("dlg.import.nothing"), loc=self.loc)
+            self.editor.focus_force()
+            return
+        if not write_data_file(self.data):
+            # запись не удалась — перечитываем базу с диска, чтобы
+            # импортированные заметки не остались только в памяти
+            self.data = self.load()
+            show_message(self.root, self._pal,
+                         self.tr("msg.save.title"),
+                         self.tr("msg.save.msg", file=DATA_FILE),
+                         loc=self.loc)
+            return
+        # обновляем дерево разделов и список заметок
+        self.refresh_sections()
+        self.refresh_notes()
+        self._remember_last_opened()
+        # импорт — структурное изменение: жёлтый баннер и отложенная
+        # выгрузка в облако (если Диск подключён)
+        self._mark_pending()
+        self._banner_tr("dlg.import.ok", "green", count=stats["added"])
+        self.editor.focus_force()
 
     def rename_note(self):
         if not self.current_section or not self.current_note:

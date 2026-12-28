@@ -230,6 +230,35 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "menu.theme": "Тема",
             "menu.windows": "Windows",
             "menu.about": "О программе...",
+            # ---- Импорт заметок (v60) ----
+            "menu.import": "Импорт заметок…",
+            "dlg.import.title": "Импорт заметок",
+            "dlg.import.desc": (
+                "Выберите файлы Evernote (.enex), .txt или .md для импорта "
+                "в NotesPPK."
+            ),
+            "dlg.import.files_lbl": "Файлы:",
+            "dlg.import.btn.files": "Выбрать файлы…",
+            "dlg.import.mode_lbl": "Куда импортировать:",
+            "dlg.import.mode.current": "В текущий раздел",
+            "dlg.import.mode.file_name": "Создать раздел по имени файла",
+            "dlg.import.mode.custom": "В выбранный раздел",
+            "dlg.import.custom_lbl": "Имя раздела:",
+            "dlg.import.chk_tags": "Добавлять теги Evernote в текст заметки",
+            "dlg.import.btn.import": "Импортировать",
+            "dlg.import.no_files": (
+                "Сначала выберите файлы для импорта (.enex, .txt, .md)."
+            ),
+            "dlg.import.no_custom": (
+                "Укажите имя раздела для импорта."
+            ),
+            "dlg.import.ok": "Импортировано заметок: {count}",
+            "dlg.import.nothing": "Заметки не импортированы: файлы пустые или не поддерживаются.",
+            "dlg.import.err_title": "Ошибка импорта",
+            "dlg.import.err_msg": (
+                "Не удалось прочитать файл:\n{path}\n\nОстальные файлы "
+                "обрабатываются дальше."
+            ),
             # ---- Язык (Шаг 1В плана v58) ----
             "menu.language": "Язык",
             "menu.language_custom": "Пользовательский язык…",
@@ -700,6 +729,37 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "menu.theme": "Theme",
             "menu.windows": "Windows",
             "menu.about": "About...",
+            # ---- Note import (v60) ----
+            "menu.import": "Import Notes…",
+            "dlg.import.title": "Import Notes",
+            "dlg.import.desc": (
+                "Select Evernote (.enex), .txt or .md files to import "
+                "into NotesPPK."
+            ),
+            "dlg.import.files_lbl": "Files:",
+            "dlg.import.btn.files": "Choose files…",
+            "dlg.import.mode_lbl": "Import destination:",
+            "dlg.import.mode.current": "Into current section",
+            "dlg.import.mode.file_name": "Create section by file name",
+            "dlg.import.mode.custom": "Into chosen section",
+            "dlg.import.custom_lbl": "Section name:",
+            "dlg.import.chk_tags": "Add Evernote tags to note text",
+            "dlg.import.btn.import": "Import",
+            "dlg.import.no_files": (
+                "Select files to import first (.enex, .txt, .md)."
+            ),
+            "dlg.import.no_custom": (
+                "Enter a section name for the import."
+            ),
+            "dlg.import.ok": "Notes imported: {count}",
+            "dlg.import.nothing": (
+                "No notes imported: files are empty or unsupported."
+            ),
+            "dlg.import.err_title": "Import error",
+            "dlg.import.err_msg": (
+                "Failed to read the file:\n{path}\n\n"
+                "The remaining files will be processed."
+            ),
             # ---- Language (Plan v58, Step 1B) ----
             "menu.language": "Language",
             "menu.language_custom": "Custom language…",

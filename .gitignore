@@ -223,6 +223,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Специфичные для NotesPPK
+Test_Results/
 notes_data.json.bak
 notes_data.json.bak2
 notes_data.json.bak3

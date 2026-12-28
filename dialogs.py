@@ -38,12 +38,13 @@ note_app_v54.py запрещён: приложение импортирует ф
 диалоги центрируются по главному окну и перекрашиваются активной темой.
 """
 
+import os
 import threading
 import time
 import tkinter as tk
 import webbrowser
-from tkinter import ttk
-from typing import Any, Callable, Dict, Optional, Tuple
+from tkinter import filedialog, ttk
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from config import (FONT_MONO_DIALOG, FONT_DIALOG_LABEL, UNDO_LIMIT,
                     ICON_FILE, APP_VERSION, APP_RELEASE_DATE,
@@ -993,6 +994,161 @@ def first_run_wizard(root: tk.Misc, pal: Dict[str, str],
     dlg.bind("<Return>", lambda e: connect_and_close())
     dlg.bind("<Escape>", lambda e: dlg.destroy())  # v51-стиль: Esc — отложить
     retheme_dialog(dlg, pal)
+
+
+# ---------- импорт заметок (v60) ----------
+
+def import_notes_dialog(root: tk.Misc, pal: Dict[str, str],
+                        current_section: str = "",
+                        loc=None) -> Optional[Dict[str, Any]]:
+    """Диалог импорта заметок из Evernote и простых файлов (v60).
+
+    Выбор одного или нескольких файлов (.enex / .txt / .md) через
+    filedialog.askopenfilenames, режим приёмника (текущий раздел /
+    раздел по имени файла / выбранный раздел) и чекбокс «Добавлять теги
+    Evernote в текст заметки». Кнопки по стандарту Windows:
+    [Импортировать] [Отмена] — «Отмена» крайняя справа; Esc и крестик —
+    отмена без изменений. Возвращает None при отмене или
+    {"files": [str], "mode": str, "custom_section": str,
+     "include_tags": bool} при подтверждении. Сам разбор файлов выполняет
+    вызывающая сторона (в фоновом потоке) — диалог только собирает
+    параметры. Тексты — из локализации dlg.import.*."""
+    win = tk.Toplevel(root)
+    win.title(_tr(loc, "dlg.import.title"))
+    win.transient(root)
+    win.resizable(False, False)
+    win.grab_set()
+    try:
+        win.iconbitmap(ICON_FILE)   # иконка как у главного окна
+    except (tk.TclError, OSError):
+        pass
+    frm = ttk.Frame(win, padding=12)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=_tr(loc, "dlg.import.desc"), wraplength=440,
+              justify="left").pack(anchor="w")
+
+    # строка выбранных файлов (read-only поле + кнопка выбора)
+    row_files = ttk.Frame(frm)
+    row_files.pack(fill="x", pady=(10, 0))
+    ttk.Label(row_files, text=_tr(loc, "dlg.import.files_lbl")).pack(
+        side="left")
+    files_var = tk.StringVar(value="")
+    entry_files = ttk.Entry(row_files, textvariable=files_var, width=48,
+                            state="readonly")
+    entry_files.pack(side="left", padx=(6, 6), fill="x", expand=True)
+    selected: List[str] = []
+
+    def choose_files():
+        """Открыть системный выбор файлов с фильтрами форматов импорта."""
+        paths = filedialog.askopenfilenames(
+            parent=win,
+            title=_tr(loc, "dlg.import.title"),
+            filetypes=[("Evernote / текст", "*.enex;*.txt;*.md"),
+                       ("Evernote (.enex)", "*.enex"),
+                       ("Текст (.txt; .md)", "*.txt;*.md")])
+        if not paths:
+            return
+        selected.extend(p for p in paths if p not in selected)
+        # показываем имена (полные пути слишком длинны для строки)
+        names = [os.path.basename(p) for p in selected]
+        shown = ", ".join(names)
+        if len(shown) > 120:
+            shown = "…" + shown[-117:]
+        files_var.set(shown)
+
+    ttk.Button(row_files, text=_tr(loc, "dlg.import.btn.files"),
+               command=choose_files).pack(side="left")
+
+    # режим приёмника: три радиокнопки + поле имени для «В выбранный раздел»
+    ttk.Label(frm, text=_tr(loc, "dlg.import.mode_lbl")).pack(
+        anchor="w", pady=(10, 0))
+    mode_var = tk.StringVar(value="file_name")
+    mode_frame = tk.Frame(frm)
+    mode_frame.pack(anchor="w")
+    # tk.Radiobutton красим палитрой явно: retheme_dialog их не трогает
+    for value, key in (("current", "dlg.import.mode.current"),
+                       ("file_name", "dlg.import.mode.file_name"),
+                       ("custom", "dlg.import.mode.custom")):
+        tk.Radiobutton(
+            mode_frame, text=_tr(loc, key), variable=mode_var, value=value,
+            bg=pal["win_bg"], fg=pal["win_fg"],
+            activebackground=pal["win_bg"], activeforeground=pal["win_fg"],
+            selectcolor=pal["entry_bg"], anchor="w",
+        ).pack(anchor="w", fill="x")
+
+    row_custom = ttk.Frame(frm)
+    row_custom.pack(fill="x", pady=(2, 0))
+    ttk.Label(row_custom, text=_tr(loc, "dlg.import.custom_lbl")).pack(
+        side="left")
+    custom_var = tk.StringVar(value=current_section)
+    entry_custom = ttk.Entry(row_custom, textvariable=custom_var, width=40)
+    entry_custom.pack(side="left", padx=(6, 0), fill="x", expand=True)
+    entry_custom.bind("<Control-KeyPress>", entry_ctrl_key)  # любая раскладка
+
+    def on_mode_change(*_args):
+        """Поле имени раздела активно только в режиме «В выбранный раздел»."""
+        state = "normal" if mode_var.get() == "custom" else "disabled"
+        entry_custom.config(state=state)
+
+    mode_var.trace_add("write", on_mode_change)
+    on_mode_change()
+
+    # чекбокс тегов Evernote (tk.Checkbutton красим палитрой явно);
+    # по умолчанию выключен: теги Evernote обычно не нужны в тексте
+    tags_var = tk.BooleanVar(value=False)
+    tk.Checkbutton(frm, text=_tr(loc, "dlg.import.chk_tags"),
+                   variable=tags_var,
+                   bg=pal["win_bg"], fg=pal["win_fg"],
+                   activebackground=pal["win_bg"],
+                   activeforeground=pal["win_fg"],
+                   selectcolor=pal["entry_bg"]).pack(anchor="w", pady=(10, 0))
+
+    result = {"value": None}
+
+    def ok(_e=None):
+        if not selected:
+            show_message(win, pal, _tr(loc, "dlg.import.title"),
+                         _tr(loc, "dlg.import.no_files"), loc=loc)
+            return "break"
+        if mode_var.get() == "custom":
+            # имя целиком из пробелов отбраковываем (правило имён проекта)
+            if not custom_var.get().strip():
+                show_message(win, pal, _tr(loc, "dlg.import.title"),
+                             _tr(loc, "dlg.import.no_custom"), loc=loc)
+                return "break"
+        result["value"] = {
+            "files": list(selected),
+            "mode": mode_var.get(),
+            "custom_section": custom_var.get() if mode_var.get() == "custom"
+                              else current_section,
+            "include_tags": bool(tags_var.get()),
+        }
+        win.grab_release()
+        win.destroy()
+        return "break"
+
+    def cancel(_e=None):
+        win.grab_release()
+        win.destroy()
+
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", cancel)   # Esc — закрыть без применения изменений
+    row = ttk.Frame(frm)
+    row.pack(fill="x", pady=(12, 0))
+    # порядок pack — сначала «Отмена» (крайняя справа), затем «Импортировать»:
+    # стандарт Windows [Импортировать] [Отмена]
+    ttk.Button(row, text=_tr(loc, "dlg.btn.cancel"),
+               command=cancel).pack(side="right")
+    ttk.Button(row, text=_tr(loc, "dlg.import.btn.import"),
+               command=ok).pack(side="right", padx=(0, 6))
+    win.protocol("WM_DELETE_WINDOW", cancel)
+    retheme_dialog(win, pal)      # диалог красится активной темой
+    center_dialog(root, win)      # по центру главного окна
+    win.wait_window(win)
+    root.focus_set()              # фокус назад в главное окно после диалога
+    return result["value"]
+
+
 # ---------- E2E-шифрование: мастер-пароль (шаг 4.3) ----------
 
 def _e2e_error_label(frm: tk.Misc, pal: Dict[str, str]) -> ttk.Label:

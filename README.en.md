@@ -3,7 +3,7 @@
 [Русский](README.md) | English
 
 A desktop note organizer with cloud sync via Yandex.Disk or Google Drive
-and optional end-to-end encryption (v59).
+and optional end-to-end encryption (v60).
 
 ## Features
 - no device limits: work with a single database from any number of PCs
@@ -27,7 +27,7 @@ and optional end-to-end encryption (v59).
 ## Quick start
 1. Clone the repository: `git clone https://github.com/PPKSPB/NotesPPK.git`
 2. Go to the folder: `cd NotesPPK`
-3. Run: `python note_app_v59.py`
+3. Run: `python note_app_v60.py`
 
 ## Documentation
 - Status and development plan: [PROJECT.en.md](PROJECT.en.md)

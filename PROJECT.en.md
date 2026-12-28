@@ -10,7 +10,7 @@ GoogleDriveProvider in the hidden appDataFolder; OAuth 2.0 PKCE
 S256 via a local HTTP server on 127.0.0.1 (gdrive_oauth.py);
 optional NPPK1 end-to-end cloud encryption (e2e_crypto.py); live
 provider switching; the "Exit" item in the Options menu.
-Entry point — note_app_v59.py. 9-module structure.
+Entry point — note_app_v60.py. 9-module structure.
 Full version history v06–v59 — see CHANGELOG.md.
 
 ## Status
@@ -20,8 +20,8 @@ Full version history v06–v59 — see CHANGELOG.md.
   + tkinter, no third-party packages:
   config.py, storage.py, sync.py, localization.py, gdrive_oauth.py,
   e2e_crypto.py, dialogs.py, win_integration.py,
-  note_app_v59.py (entry point);
-  APP_VERSION = "v59" in config.py.
+  note_app_v60.py (entry point);
+  APP_VERSION = "v60" in config.py.
 - **Multi-cloud (v59):** the CloudProvider interface and the
   YandexDiskProvider extraction (100% backward compatible with
   yd_token.json and /NotesPPK/notes_data.json on Yandex.Disk);
@@ -127,7 +127,7 @@ circular imports are impossible). Python 3.8+, standard library only.
   connect_dialog, first_run_wizard, show_message / ask_confirm, etc.
 - **L1 — win_integration.py.** System tray, single instance,
   autostart, clamp_window_to_monitors(); stdlib + ctypes + winreg.
-- **UI — note_app_v59.py (entry point).** The main window: editor,
+- **UI — note_app_v60.py (entry point).** The main window: editor,
   search, themes, event queue, the Options menu (Sync, Sort, Startup
   note, Theme, Language, Windows, Exit).
 

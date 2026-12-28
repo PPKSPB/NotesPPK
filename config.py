@@ -14,7 +14,7 @@ import sys
 
 # ---------- версия приложения ----------
 
-APP_VERSION = "v59"
+APP_VERSION = "v60"
 APP_RELEASE_DATE = "28.12.2026"
 
 # Данные для окна «О программе» (единый источник — этот файл)
@@ -73,7 +73,7 @@ def get_data_dir() -> str:
 
 # v57: константы каталогов (единый источник — функции выше).
 BASE_DIR = get_base_dir()
-_BASE_DIR = BASE_DIR  # совместимость со старыми импортами (_BASE_DIR в note_app_v59.py)
+_BASE_DIR = BASE_DIR  # совместимость со старыми импортами (_BASE_DIR в note_app_v60.py)
 RESOURCE_DIR = get_resource_dir()
 IS_PORTABLE = os.path.isfile(os.path.join(BASE_DIR, "portable.flag"))
 DATA_DIR = get_data_dir()
