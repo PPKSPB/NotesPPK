@@ -242,7 +242,7 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "dlg.import.mode_lbl": "Куда импортировать:",
             "dlg.import.mode.current": "В текущий раздел",
             "dlg.import.mode.file_name": "Создать раздел по имени файла",
-            "dlg.import.mode.custom": "В выбранный раздел",
+            "dlg.import.mode.custom": "В текущий выбранный раздел",
             "dlg.import.custom_lbl": "Имя раздела:",
             "dlg.import.chk_tags": "Добавлять теги Evernote в текст заметки",
             "dlg.import.btn.import": "Импортировать",
@@ -590,6 +590,9 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "msg.note.new": "Новая заметка",
             "msg.note.prompt": "Заголовок заметки:",
             "msg.note.rename": "Новый заголовок:",
+            # v60 UX: диалог переименования/переноса заметки в другой раздел
+            "dlg.note.rename.title": "Переименовать / переместить заметку",
+            "dlg.note.section_lbl": "Раздел:",
             "msg.note.exists.msg": "Заметка «{name}» уже есть.",
             "msg.note.exists_in_section.msg": (
                 "Заметка «{name}» уже есть в этом разделе."
@@ -741,7 +744,7 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "dlg.import.mode_lbl": "Import destination:",
             "dlg.import.mode.current": "Into current section",
             "dlg.import.mode.file_name": "Create section by file name",
-            "dlg.import.mode.custom": "Into chosen section",
+            "dlg.import.mode.custom": "Into currently selected section",
             "dlg.import.custom_lbl": "Section name:",
             "dlg.import.chk_tags": "Add Evernote tags to note text",
             "dlg.import.btn.import": "Import",
@@ -1085,6 +1088,9 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "msg.note.new": "New note",
             "msg.note.prompt": "Note title:",
             "msg.note.rename": "New title:",
+            # v60 UX: rename/move-note dialog
+            "dlg.note.rename.title": "Rename / Move Note",
+            "dlg.note.section_lbl": "Section:",
             "msg.note.exists.msg": "The note \"{name}\" already exists.",
             "msg.note.exists_in_section.msg": (
                 "The note \"{name}\" already exists in this section."

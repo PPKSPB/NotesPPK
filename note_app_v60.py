@@ -403,6 +403,7 @@ from dialogs import (
     show_about, first_run_wizard, gdrive_connect_dialog,
     e2e_setup_dialog, e2e_unlock_dialog,  # шаг 4.3: мастер-пароль E2E
     import_notes_dialog,  # v60: импорт заметок из Evernote и .txt/.md
+    rename_note_dialog,  # v60 UX: переименование с переносом в раздел
 )
 
 # v60: модуль импорта заметок (уровень L2, чистый stdlib): разбор .enex
@@ -749,6 +750,9 @@ class NotesApp:
         self._push_immediate = False  # v55 fix: активен немедленный таймер выгрузки
                                       # (IMMEDIATE_PUSH_MS) — обычный schedule_push()
                                       # не откатывает его обратно на IDLE_PUSH_MS
+        self._manual_sync = False     # v60 fix: идёт ручная синхронизация («Синхронизировать
+                                      # сейчас») — найденные по её ходу невыгруженные правки
+                                      # уходят сразу, без 10-секундной паузы IDLE_PUSH_MS
         self._retry_job = None        # таймер авто-повтора выгрузки после сбоя связи
         self._startup_retry_job = None  # таймер авто-повтора стартовой синхронизации (v44)
         self._redraw_job = None       # таймер отложенной перерисовки ссылок/подсветки (v46)
@@ -1313,18 +1317,19 @@ class NotesApp:
                               command=lambda: self.root.after(10, self.show_custom_lang_dialog))
         options_menu.add_cascade(label=self.tr("menu.language"), menu=lang_menu)
 
+        # v60 UX: «Импорт заметок…» — в верхнем рабочем блоке меню «Опции»,
+        # сразу под «Язык» (перед разделителем); подпись через self.tr(),
+        # поэтому обновляется при смене языка (меню пересобирается целиком)
+        options_menu.add_command(label=self.tr("menu.import"),
+                                 command=lambda: self.root.after(
+                                     10, self.import_notes))
+
         # меню «Справка» отсутствует — пункт «О программе...» в конце меню «Опции»
         options_menu.add_separator()
         options_menu.add_command(label=self.tr("menu.about"),
                                  command=lambda: self.root.after(
                                      10, lambda: show_about(
                                          self.root, self._pal, loc=self.loc)))
-
-        # v60: импорт заметок из Evernote (.enex) и .txt/.md — пункт в меню
-        # «Опции»; подпись через self.tr(), поэтому обновляется при смене языка
-        options_menu.add_command(label=self.tr("menu.import"),
-                                 command=lambda: self.root.after(
-                                     10, self.import_notes))
 
         # v59: пункт «Выход» в самом низу меню «Опции» — удобный выход
         # при активной опции «Закрывать в трей» (тот же штатный метод,
@@ -3318,55 +3323,102 @@ class NotesApp:
         self.editor.focus_force()
 
     def rename_note(self):
+        """v60 UX: переименование заметки с возможностью переноса в другой
+        раздел (диалог rename_note_dialog: заголовок + список разделов).
+        Тот же раздел — штатное переименование; другой раздел — перенос
+        под указанным именем: при совпадении имён автоматически добавляется
+        суффикс « (2)», « (3)»... для уникальности пары (section, title)."""
         if not self.current_section or not self.current_note:
             return
         self.save_note()
-        new = ask_name(self.root, self._pal,
-                       self.tr("msg.btn.rename"),
-                       self.tr("msg.note.rename"),
-                       initial=self.current_note, loc=self.loc)
-        if not new or new == self.current_note:
+        res = rename_note_dialog(
+            self.root, self._pal, self.current_note,
+            [s["name"] for s in self.data],
+            current_section=self.current_section, loc=self.loc)
+        if res is None:
             return
+        new, target = res["name"], res["section"]
+        if target == self.current_section and new == self.current_note:
+            return  # ничего не изменилось
         if not new.strip():
             show_message(self.root, self._pal,
                          self.tr("msg.invalid_name.title"),
                          self.tr("msg.invalid_name.msg"), loc=self.loc)
             return
         sec = self.get_section(self.current_section)
-        if any(n["title"] == new for n in sec["notes"]):
-            show_message(self.root, self._pal,
-                         self.tr("msg.duplicate.title"),
-                         self.tr("msg.note.exists.msg", name=new),
-                         loc=self.loc)
-            return
-        similar = next((n["title"] for n in sec["notes"]
-                        if n["title"] != self.current_note
-                        and _normalize_lookalike(n["title"]) == _normalize_lookalike(new)), None)
-        if similar:
-            if not ask_confirm(
-                    self.root, self._pal,
-                    self.tr("msg.note.similar.title"),
-                    self.tr("msg.note.similar_rename.msg",
-                            other=similar, name=new),
-                    ok_text=self.tr("msg.btn.rename"), loc=self.loc):
+        if target == self.current_section:
+            # штатное переименование в текущем разделе: дубликат запрещён
+            if any(n["title"] == new for n in sec["notes"]):
+                show_message(self.root, self._pal,
+                             self.tr("msg.duplicate.title"),
+                             self.tr("msg.note.exists.msg", name=new),
+                             loc=self.loc)
                 return
-        note = next(n for n in sec["notes"] if n["title"] == self.current_note)
+            similar = next((n["title"] for n in sec["notes"]
+                            if n["title"] != self.current_note
+                            and _normalize_lookalike(n["title"]) == _normalize_lookalike(new)), None)
+            if similar:
+                if not ask_confirm(
+                        self.root, self._pal,
+                        self.tr("msg.note.similar.title"),
+                        self.tr("msg.note.similar_rename.msg",
+                                other=similar, name=new),
+                        ok_text=self.tr("msg.btn.rename"), loc=self.loc):
+                    return
+            note = next(n for n in sec["notes"]
+                        if n["title"] == self.current_note)
+            old_title, old_modified = note["title"], note["modified"]
+            note["title"] = new
+            note["modified"] = time.time()
+            if not write_data_file(self.data):
+                note["title"], note["modified"] = old_title, old_modified  # имя возвращается
+                show_message(self.root, self._pal,
+                             self.tr("msg.save.title"),
+                             self.tr("msg.note.rename_fail.msg", file=DATA_FILE),
+                             loc=self.loc)
+                return
+            self.current_note = new
+            self.refresh_notes()
+            self._select_note_in_list(self.current_section, new)
+            self._refresh_status()
+            self._remember_last_opened()  # заголовок изменился — обновляем память
+            self._mark_pending()
+            self.editor.focus_force()
+            return
+        # перенос в другой раздел: имя может получить суффикс (2), (3)...
+        tgt = self.get_section(target)
+        if tgt is None:
+            return  # раздел исчез из базы — перенос отменён
+        title = new
+        n = 2
+        while any(x["title"] == title for x in tgt["notes"]):
+            title = "{} ({})".format(new, n)
+            n += 1
+        note = next(x for x in sec["notes"]
+                    if x["title"] == self.current_note)
         old_title, old_modified = note["title"], note["modified"]
-        note["title"] = new
+        note["title"] = title
         note["modified"] = time.time()
+        sec["notes"].remove(note)
+        tgt["notes"].append(note)
         if not write_data_file(self.data):
-            note["title"], note["modified"] = old_title, old_modified  # имя возвращается
+            # запись не удалась — перенос откатывается целиком
+            tgt["notes"].remove(note)
+            sec["notes"].append(note)
+            note["title"], note["modified"] = old_title, old_modified
             show_message(self.root, self._pal,
                          self.tr("msg.save.title"),
                          self.tr("msg.note.rename_fail.msg", file=DATA_FILE),
                          loc=self.loc)
             return
-        self.current_note = new
+        self.current_section = target
+        self.current_note = title
+        self.refresh_sections()  # счётчики заметок по разделам обновились
         self.refresh_notes()
-        self._select_note_in_list(self.current_section, new)
+        self._select_note_in_list(target, title)
         self._refresh_status()
-        self._remember_last_opened()  # заголовок изменился — обновляем память
-        self._mark_pending()
+        self._remember_last_opened()  # раздел и заголовок изменились
+        self._mark_pending()  # структурное изменение — ждём синхронизации
         self.editor.focus_force()
 
     def delete_note(self):
@@ -3401,6 +3453,7 @@ class NotesApp:
     # ---------- синхронизация ----------
 
     def _locked_banner(self, reason):
+        self._manual_sync = False  # v60 fix: сверка остановлена — ручной режим снят
         if reason.startswith("нет связи"):
             # сбой связи: авто-повтор каждые 3 секунды, тихо (без вспышек);
             # связь вернётся — полная сверка снимет блокировку сама
@@ -3459,10 +3512,16 @@ class NotesApp:
             return
         if self.sync_running:
             return
+        # v60 fix: ручной запуск отменяет живой отложенный таймер выгрузки —
+        # иначе старый IDLE_PUSH_MS-таймер срабатывал в середине ручной
+        # сверки и поднимал жёлтый «Ожидаю синхронизацию» без выгрузки
+        self._cancel_push_jobs()
+        self._manual_sync = True
         if self.current_section and self.current_note:
             self._write_note_if_changed()  # 2.1: правки открытой заметки попадают в файл до сверки
         token = read_token()
         if not token:
+            self._manual_sync = False
             self._banner_tr("banner.no_token", "gray")
             self._set_editing(False)
             return
@@ -3769,6 +3828,12 @@ class NotesApp:
         открывается первая оставшаяся, как после обычного удаления."""
         self.sync_running = False
         download, conflicts = payload["download"], payload["conflicts"]
+        # v60 fix: слияние — терминал ручной сверки (run_start_sync →
+        # "conflict" → run_pull → "merge"); флаг снимаем, чтобы отложенные
+        # перепланировки выгрузки (_mark_pending, _set_pending_state в теле
+        # слияния) во время ручной синхронизации не возвращали статус в
+        # «Ожидаю синхронизации» с 10-секундной паузой IDLE_PUSH_MS
+        self._manual_sync = False
         deletes = payload.get("deletes", [])
         del_conflicts = payload.get("del_conflicts", [])
         ri = _notes_index(payload["remote"])
@@ -3815,6 +3880,9 @@ class NotesApp:
                 if self._dirty_keys or self._struct_dirty:
                     # есть локальные изменения для выгрузки — жёлтый
                     # «Ожидаю синхронизацию» + планирование выгрузки
+                    # v60 fix: во время РУЧНОЙ синхронизации выгрузка идёт
+                    # сразу (IMMEDIATE_PUSH_MS), а не через 10 секунд
+                    # IDLE_PUSH_MS; фоновый путь (правка текста) сохранён
                     self._mark_pending()
                     # v55: добавился/удалился раздел при слияние и остались
                     # невыгруженные правки — выгрузка практически мгновенно
@@ -4102,7 +4170,10 @@ class NotesApp:
                 self._banner_tr("banner.pending", "yellow")
                 self._set_editing(True)
                 self.sync_running = False
-                self.schedule_push()
+                # v60 fix: если остаток правок появился по итогам РУЧНОЙ
+                # синхронизации — выгружаем сразу, без 10-секундной паузы;
+                # фоновый debounced-путь (правка текста) не затрагивается
+                self.schedule_push(immediate=bool(getattr(self, "_manual_sync", False)))
             else:
                 self._pending = False
                 # v58, шаг 3Б (исправление): маппинг известной строки sync.py
@@ -4127,8 +4198,9 @@ class NotesApp:
             # 2.3: базовой линии нет — пользователь выбирает, а не молчаливое скачивание.
             # v55 (баг 2): собственный диалог вместо системного messagebox (тот же
             # стиль, что у сводки слияния); «Отложить»/Esc/крестик — пауза без
-            # изменения данных, а не «Нет» с молчаливой выгрузкой локальных
+            # изменение данных, а не «Нет» с молчаливой выгрузкой локальных
             self.sync_running = False
+            self._manual_sync = False  # v60 fix: ручная сверка дошла до вопроса — флаг снимаем
             choice = ask_no_baseline(self.root, self._pal, loc=self.loc)
             if choice in ("download", "upload"):
                 self.baseline_choice = choice
@@ -4149,6 +4221,7 @@ class NotesApp:
                 return
             self._handle_merge(payload)
         elif kind == "auth":
+            self._manual_sync = False  # v60 fix: ручная сверка прервана авторизацией
             self._banner_tr("banner.token_invalid", "red")
             self._set_editing(False)
             self.sync_running = False
@@ -4166,6 +4239,8 @@ class NotesApp:
             invalid = (isinstance(payload, dict)
                        and payload.get("reason") == "invalid")
             self.sync_running = False
+            self._manual_sync = False  # v60 fix: ручной цикл ждёт пароль — флаг снят;
+                                       # повторный start_sync поднимет его заново
             pwd = e2e_unlock_dialog(self.root, self._pal, invalid=invalid,
                                     loc=self.loc)
             if pwd:
@@ -4197,6 +4272,7 @@ class NotesApp:
             self._dirty_keys.clear()
             self._struct_dirty = False
             self._pending = False  # 2.4: скачанное не надо выгружать (v52: сброс учётных наборов)
+            self._manual_sync = False  # v60 fix: ручная сверка завершена скачиванием
             self._ready_banner("banner.synced_pull")
         elif kind == "net_ok_result":
             ok, on_ok, on_fail = payload   # ответ фоновой проверки связи (№5)

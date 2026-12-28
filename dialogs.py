@@ -307,6 +307,137 @@ def ask_name(root: tk.Misc, pal: Dict[str, str], title: str,
     return result["value"]
 
 
+def rename_note_dialog(root: tk.Misc, pal: Dict[str, str],
+                       current_note: str, sections: List[str],
+                       current_section: str = "", loc=None
+                       ) -> Optional[Dict[str, str]]:
+    """Окно переименования заметки с переносом в другой раздел (v60 UX).
+
+    В отличие от ask_name, в этом диалоге (он только для заметок)
+    помимо поля заголовка есть выпадающий список разделов
+    (ttk.Combobox, state="readonly",
+    по умолчанию выбран current_section). Горячие клавиши, Esc/Enter,
+    порядок кнопок и стек Undo/Redo — как в ask_name. Возвращает
+    {"name": str, "section": str} при подтверждении или None при отмене.
+    Тексты — из локализации dlg.note.rename.title / dlg.note.section_lbl /
+    msg.note.rename / dlg.btn.*."""
+    win = tk.Toplevel(root)
+    win.title(_tr(loc, "dlg.note.rename.title"))
+    win.transient(root)
+    win.resizable(False, False)
+    win.grab_set()
+    try:
+        win.iconbitmap(ICON_FILE)   # иконка как у главного окна
+    except (tk.TclError, OSError):
+        pass
+    win.lift()
+    win.focus_force()
+    frm = ttk.Frame(win, padding=10)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=_tr(loc, "msg.note.rename")).pack(anchor="w")
+    entry = ttk.Entry(frm, width=40)
+    entry.pack(fill="x", pady=(4, 6))
+    entry.insert(0, current_note)
+    entry.icursor("end")
+
+    # выпадающий список разделов: readonly, выбран текущий раздел заметки
+    row_sec = ttk.Frame(frm)
+    row_sec.pack(fill="x", pady=(0, 8))
+    ttk.Label(row_sec, text=_tr(loc, "dlg.note.section_lbl")).pack(
+        side="left")
+    section_var = tk.StringVar(value=current_section)
+    cb_sec = ttk.Combobox(row_sec, textvariable=section_var,
+                          state="readonly", values=list(sections),
+                          width=37)
+    cb_sec.pack(side="left", padx=(6, 0), fill="x", expand=True)
+
+    result = {"value": None}
+    undo_stack, redo_stack = [], []
+
+    def snapshot():
+        return (entry.get(), entry.index("insert"))
+
+    def record(_e=None):
+        snap = snapshot()
+        if undo_stack and undo_stack[-1][0] == snap[0]:
+            return  # текст не менялся (стрелки, модификаторы)
+        undo_stack.append(snap)
+        if len(undo_stack) > UNDO_LIMIT:
+            undo_stack.pop(0)
+        redo_stack.clear()
+
+    def restore(txt, cur):
+        entry.delete(0, "end")
+        entry.insert(0, txt)
+        entry.icursor(min(cur, len(txt)))
+
+    def do_undo(_e=None):
+        if not undo_stack:
+            return "break"
+        redo_stack.append(snapshot())
+        txt, cur = undo_stack.pop()
+        restore(txt, cur)
+        return "break"
+
+    def do_redo(_e=None):
+        if not redo_stack:
+            return "break"
+        undo_stack.append(snapshot())
+        txt, cur = redo_stack.pop()
+        restore(txt, cur)
+        return "break"
+
+    def ctrl_key(event):
+        try:
+            key = chr(event.keycode).lower()
+        except (ValueError, OverflowError):
+            return None
+        if key in ("a", "c", "x", "v"):
+            if key in ("x", "v"):
+                # вставка/вырезка попадают в историю — Ctrl+Z откатит ввод
+                undo_stack.append(snapshot())
+                if len(undo_stack) > UNDO_LIMIT:
+                    undo_stack.pop(0)
+                redo_stack.clear()
+            return entry_ctrl_key(event)
+        shift = bool(event.state & 0x0001)  # зажат Shift
+        if key == "z":
+            return do_redo() if shift else do_undo()
+        if key == "y":
+            return do_redo()
+        return None
+
+    def ok(_e=None):
+        result["value"] = {"name": entry.get(),
+                           "section": section_var.get()}
+        win.grab_release()
+        win.destroy()
+
+    def cancel(_e=None):
+        win.grab_release()
+        win.destroy()
+
+    entry.bind("<Key>", record)
+    entry.bind("<Control-KeyPress>", ctrl_key)
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", cancel)   # Esc — закрыть без применения изменений
+    row = ttk.Frame(frm)
+    row.pack(fill="x")
+    # порядок pack — сначала «Отмена» (крайняя справа), затем «ОК» слева:
+    # стандарт Windows [ОК] [Отмена], как в ask_name и других диалогах
+    ttk.Button(row, text=_tr(loc, "dlg.btn.cancel"),
+               command=cancel).pack(side="right")
+    ttk.Button(row, text=_tr(loc, "dlg.btn.ok"),
+               command=ok).pack(side="right", padx=(0, 6))
+    win.protocol("WM_DELETE_WINDOW", cancel)
+    entry.focus_set()
+    retheme_dialog(win, pal)   # диалог красится активной темой
+    center_dialog(root, win)   # по центру главного окна
+    win.wait_window(win)
+    root.focus_set()           # фокус назад в главное окно после диалога
+    return result["value"]
+
+
 # ---------- подтверждение удаления ----------
 
 def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
@@ -1055,6 +1186,10 @@ def import_notes_dialog(root: tk.Misc, pal: Dict[str, str],
         if len(shown) > 120:
             shown = "…" + shown[-117:]
         files_var.set(shown)
+        # v60 UX: после закрытия системного выбора файлов вернуть фокус
+        # и поднимать диалог импорта, чтобы Esc работал сразу
+        win.lift()
+        win.focus_force()
 
     ttk.Button(row_files, text=_tr(loc, "dlg.import.btn.files"),
                command=choose_files).pack(side="left")
@@ -1144,6 +1279,8 @@ def import_notes_dialog(root: tk.Misc, pal: Dict[str, str],
     win.protocol("WM_DELETE_WINDOW", cancel)
     retheme_dialog(win, pal)      # диалог красится активной темой
     center_dialog(root, win)      # по центру главного окна
+    win.lift()                    # v60 UX: диалог поверх и в фокусе сразу,
+    win.focus_force()             # чтобы Esc срабатывал без клика мышкой
     win.wait_window(win)
     root.focus_set()              # фокус назад в главное окно после диалога
     return result["value"]
