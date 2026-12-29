@@ -4479,7 +4479,8 @@ class NotesApp:
         remove_credentials(pid)
         if not ok:
             show_message(self.root, self._pal,
-                         self.tr("cloud.cleanup_title"),
+                         self.tr("cloud.cleanup_title",
+                                 name=self._cloud_display_name(pid)),
                          self.tr("cloud.cleanup_err",
                                  name=self._cloud_display_name(pid),
                                  err=err),
@@ -4500,7 +4501,8 @@ class NotesApp:
                 # «Нет»/Esc — копия в прежнем облаке и его бейзлайн
                 # сохраняются, стираем только при явном «Да»
                 if ask_confirm(self.root, self._pal,
-                               self.tr("cloud.cleanup_title"),
+                               self.tr("cloud.cleanup_title",
+                                       name=self._cloud_display_name(prev_pid)),
                                self.tr("cloud.cleanup_after_switch_msg",
                                        name=self._cloud_display_name(prev_pid)),
                                yes_text=self.tr("cloud.btn_delete_remote"),

@@ -674,20 +674,20 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "cloud.connect_item": "Подключить {name}…",
             "cloud.reconnect_item": "Переподключить {name}…",
             # ---- Очистка прежнего облака (шаг 3.4b; правка 29.12.2026:
-            #      спокойная формулировка вместо «Удалить файл заметок…») ----
-            "cloud.cleanup_title": "Очистка прежнего облака",
+            #      финальная формулировка про резервную копию и токен) ----
+            "cloud.cleanup_title": "Копия в прежнем облаке ({name})",
             "cloud.cleanup_after_switch_msg": (
-                "Новое облако подключено.\n\n"
-                "Прежнее облако ({name}) — очистить его копию заметок "
-                "и данные входа?\n\n"
-                "Если оставить, копия и вход сохранятся без изменений."
+                "Новое облако подключено. В прежнем облаке ({name}) "
+                "осталась резервная копия. Удалить её с сервера {name} "
+                "и забыть токен входа, или оставить копию в облаке "
+                "и сохранить токен {name}?"
             ),
             "cloud.disconnect_msg": (
                 "Отключить синхронизацию с {name}?\n\n"
                 "Удалить также файл заметок из облака?"
             ),
-            "cloud.btn_keep": "Оставить копию",
-            "cloud.btn_delete_remote": "Очистить старое",
+            "cloud.btn_keep": "Оставить в облаке",
+            "cloud.btn_delete_remote": "Очистить в облаке",
             "cloud.cleanup_err": (
                 "Локальный вход очищен, но удалить файл из {name} не удалось: {err}"
             ),
@@ -1184,20 +1184,20 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "cloud.connect_item": "Connect {name}…",
             "cloud.reconnect_item": "Reconnect {name}…",
             # ---- Previous cloud cleanup (step 3.4b; fixed 29.12.2026:
-            #      friendly wording instead of "Delete notes file...") ----
-            "cloud.cleanup_title": "Previous Cloud Cleanup",
+            #      final wording about the backup copy and token) ----
+            "cloud.cleanup_title": "Backup in Previous Cloud ({name})",
             "cloud.cleanup_after_switch_msg": (
-                "New cloud connected.\n\n"
-                "The previous cloud ({name}) — clear its notes copy and "
-                "login data?\n\n"
-                "If you keep it, the copy and login stay unchanged."
+                "New cloud connected. A backup remains in your previous "
+                "cloud ({name}). Remove it from {name} server and forget "
+                "sign-in token, or keep the copy in the cloud and save "
+                "{name} token?"
             ),
             "cloud.disconnect_msg": (
                 "Disconnect sync from {name}?\n\n"
                 "Also delete the notes file from the cloud?"
             ),
-            "cloud.btn_keep": "Keep Copy",
-            "cloud.btn_delete_remote": "Clear Old",
+            "cloud.btn_keep": "Keep in Cloud",
+            "cloud.btn_delete_remote": "Clear in Cloud",
             "cloud.cleanup_err": (
                 "Local login cleared, but failed to delete file from {name}: {err}"
             ),
