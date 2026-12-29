@@ -473,10 +473,18 @@ def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
     box.pack(pady=(12, 0))
 
     def yes():
+        try:
+            win.grab_release()   # синхронно с ok/cancel в ask_name
+        except tk.TclError:
+            pass
         choice["v"] = True
         win.destroy()
 
     def no():
+        try:
+            win.grab_release()   # синхронно с ok/cancel в ask_name
+        except tk.TclError:
+            pass
         win.destroy()
 
     # v55: порядок pack — сначала «Отмена» (крайняя справа), затем
