@@ -8,6 +8,19 @@
 переименована через git mv из note_app_v59.py в note_app_v60.py;
 APP_VERSION = «v60» в config.py; синхронизированы NotesPPK.spec,
 win_integration.py и README. Логика модулей не менялась.
+
+Обновлён: 29.12.2026 — v60, закрыт Этап 3 (автоаудит + тема
+оформления): 3.1) автоматический UI- и логический аудитор —
+tests/test_ui_audit.py (5 UI-проверок) + tests/test_core_logic.py
+(25 логических проверок), итого 30 тестов, все PASS; отчёты в
+Test_Results/audit_report.md и Test_Results/core_report.md;
+3.2) интеграция локальной Forest-ttk-theme — папка themes/
+(forest-light / forest-day / forest-dark + PNG-ассеты, MIT, автор
+rdbende — themes/LICENSE_Forest.txt), модульная функция
+apply_forest_ttk_theme() с надёжным откатом на движок clam,
+палитры THEMES синхронизированы с LauncherPPK (акценты #217346 /
+#C97A16), папка themes/ добавлена в NotesPPK.spec.
+
 Утверждённая дорожная карта — v60–v62 (раздел «План развития» ниже).
 
 Обновлён: 28.12.2026 — v59 закрыта: мультиоблако — интерфейс
@@ -118,9 +131,27 @@ Windows. Полная история версий v06–v58 — в CHANGELOG.md.
   --no-single-instance, автозапуск через реестр с поддержкой
   pythonw.exe и sys.frozen, clamp_window_to_monitors(); подменю
   «Опции → Windows» с 4 чекбоксами.
-- **Единый движок clam:** все три темы («Стандартная Windows»,
-  «Яркая День», «Ночная») построены на базе ttk-стиля clam — вид
-  идентичен на всех машинах и не зависит от нативной темы Windows.
+- **Локальная Forest-ttk-theme (v60, Этап 3.2):** три темы
+  («Стандартная Windows» / «День» / «Ночь») построены на локальных
+  ttk-темах Forest-ttk-theme (автор: rdbende, лицензия MIT, см.
+  themes/LICENSE_Forest.txt) из папки themes/ (forest-light /
+  forest-day / forest-dark + PNG-ассеты) — без сторонних pip-
+  зависимостей; загрузка через tk.call("source", …) в модульной
+  функции apply_forest_ttk_theme() с надёжным откатом на движок clam,
+  единые padding'ы не дают интерфейсу сдвигаться при переключении
+  тем; палитры THEMES синхронизированы с LauncherPPK (фирменные
+  акценты #217346 — standard/night, #C97A16 — day).
+- **Автоматический аудит (v60, Этап 3.1):** tests/test_ui_audit.py +
+  tests/test_core_logic.py — 30 тестов, все PASS (UI-аудит со
+  скрытым окном Tk, все темы × языки ru/en, кнопка «Отмена» справа,
+  Esc, сырые ключи локализации; ядро — storage, DPAPI, слияние,
+  импорт, E2E); сетевые вызовы и пользовательские данные строго
+  изолированы во временных каталогах; отчёты —
+  Test_Results/audit_report.md и Test_Results/core_report.md.
+- **Единый движок clam — как аварийный откат (v60):** при отсутствии
+  или ошибке загрузки .tcl-файла темы автоматически применяется ttk-
+  стиль clam (вид идентичен на всех машинах и не зависит от нативной
+  темы Windows).
 - **Все диалоги — собственные на Toplevel:** 24 системных messagebox
   переведены на перекрашиваемые диалоги show_message / ask_confirm;
   остальные диалоги (ask_name, ask_delete, ask_summary, ask_conflict,

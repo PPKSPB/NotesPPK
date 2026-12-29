@@ -16,7 +16,11 @@ and optional end-to-end encryption (v60).
 - optional end-to-end cloud encryption (NPPK1 binary format,
   compatible with Android 11);
 - Russian and English interface (up to 16 custom languages via
-  localization.json, live language switching without restart).
+  localization.json, live language switching without restart);
+- three appearance themes ("Standard Windows" / "Day" / "Night") based
+  on the local Forest-ttk-theme (author: rdbende, MIT license —
+  [themes/LICENSE_Forest.txt](themes/LICENSE_Forest.txt)), without any
+  third-party pip packages.
 
 ## Requirements
 - Python 3.8+
@@ -40,3 +44,8 @@ and optional end-to-end encryption (v60).
 - Supervision — Gemini
 - Code review — GPT-6 Luna
 - Code — Qwen4-35B-A3B (locally)
+- UI theme — [Forest-ttk-theme](https://github.com/rdbende/Forest-ttk-theme)
+  (author: rdbende, MIT license, see
+  [themes/LICENSE_Forest.txt](themes/LICENSE_Forest.txt)); adapted to
+  the 3 NotesPPK themes ("Standard Windows" / forest-light, "Day" /
+  forest-day, "Night" / forest-dark) without any pip dependencies

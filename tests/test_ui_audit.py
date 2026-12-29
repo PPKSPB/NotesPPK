@@ -524,10 +524,9 @@ class NotesPPKUiAudit(unittest.TestCase):
                                                      exc_tb)).strip())
 
         cls.root.report_callback_exception = _tk_error
-        try:
-            ttk.Style().theme_use("clam")  # единый движок ttk, как в main
-        except tk.TclError:
-            pass
+        # v60: тот же движок тем, что и в main — локальная Forest-ttk-theme
+        # из themes/ (при ошибке функция откатывается на clam)
+        note_app_v60.apply_forest_ttk_theme(cls.root)
         cls.app = note_app_v60.NotesApp(cls.root)
         cls.root.update_idletasks()
 
@@ -654,6 +653,35 @@ class NotesPPKUiAudit(unittest.TestCase):
             violations, [],
             "Найдены сырые ключи локализации (тема, язык, текст, ключи): "
             "{}".format(violations))
+
+        # регрессия «исчезающего» статус-бара: после переключений
+        # night -> day -> night текст app.status не пустой, а его
+        # foreground не совпадает с фоном win_bg текущей темы (иначе
+        # светлый текст на светлом фоне выглядел бы как пустая строка)
+        for theme in ("night", "day", "night"):
+            app.apply_theme(theme)
+        root.update_idletasks()
+        status_text = str(app.status.cget("text") or "").strip()
+        self.assertNotEqual(
+            status_text, "",
+            "Текст нижнего статус-бара пуст после night->day->night")
+        night_pal = config.THEMES["night"]
+        # сырые Tcl-значения: tkinter может вернуть объект цвета вместо
+        # строки, поэтому запрашиваем опции виджета напрямую
+        status_fg = str(root.tk.call(
+            app.status._w, "cget", "-foreground") or "").lower()
+        status_bg = str(root.tk.call(
+            app.status._w, "cget", "-background") or "").lower()
+        self.assertNotEqual(
+            status_fg, night_pal["win_bg"].lower(),
+            "foreground статус-бара ({}) совпал с win_bg темы night ({}) "
+            "— текст был бы невидим".format(
+                status_fg, night_pal["win_bg"]))
+        self.assertEqual(
+            status_bg, night_pal["win_bg"].lower(),
+            "background статус-бара ({}) не равен win_bg темы night ({}) "
+            "— устаревший фон перебил новую тему".format(
+                status_bg, night_pal["win_bg"]))
 
     # ---------- 4. диалоги: геометрия, кнопки, Esc ----------------------
 

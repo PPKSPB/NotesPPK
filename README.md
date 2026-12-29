@@ -16,7 +16,11 @@
 - опциональное E2E-шифрование облака (формат NPPK1, совместим с
   Android 11);
 - интерфейс на русском и английском (до 16 пользовательских языков
-  через localization.json, переключение без перезапуска).
+  через localization.json, переключение без перезапуска);
+- три темы оформления («Стандартная Windows» / «День» / «Ночь») на
+  локальной теме Forest-ttk-theme (автор: rdbende, лицензия MIT —
+  [themes/LICENSE_Forest.txt](themes/LICENSE_Forest.txt)), без
+  сторонних pip-пакетов.
 
 ## Требования
 - Python 3.8+
@@ -40,3 +44,8 @@
 - Супервизор — Gemini
 - Ревью кода — GPT-6 Luna
 - Код — Qwen4-35B-A3B (локально)
+- Тема оформления — [Forest-ttk-theme](https://github.com/rdbende/Forest-ttk-theme)
+  (автор: rdbende, лицензия MIT, см.
+  [themes/LICENSE_Forest.txt](themes/LICENSE_Forest.txt)); адаптирована
+  под 3 темы NotesPPK («Стандартная Windows» / forest-light, «День» /
+  forest-day, «Ночь» / forest-dark) без сторонних pip-зависимостей

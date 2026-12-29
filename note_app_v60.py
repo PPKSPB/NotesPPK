@@ -342,6 +342,7 @@ from typing import Optional  # шаг 3.4b: аннотация _prev_cloud_pid
 # в остальном коде менять не нужно.
 from config import (
     _BASE_DIR, DATA_FILE, resource_path, ICON_FILE,
+    get_resource_dir,  # v60: каталог ресурсов themes/ для PyInstaller
     APP_VERSION, REMOTE_DIR, REMOTE_PATH, REMOTE_FILENAME,
     GDRIVE_REMOTE_FILENAME, E2E_REMOTE_FILENAME,
     API_ROOT, REQUEST_TIMEOUT,
@@ -445,6 +446,38 @@ def set_windows_taskbar_identity():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("my.notes.app")
     except Exception:
         pass
+
+
+def apply_forest_ttk_theme(root, theme_name="standard"):
+    """v60: применить локальную тему Forest-ttk-theme из папки themes/.
+
+    Тема грузится через tk.call("source", <themes>/<ttk_theme>.tcl) только
+    если её нет среди встроенных в Tk (get_resource_dir() учитывает
+    PyInstaller --onefile: sys._MEIPASS или каталог приложения). При любой
+    ошибке надёжный откат на единый движок clam — отсутствие или поломка
+    файла темы не должна ломать интерфейс. Возвращает имя фактически
+    применённой темы.
+    """
+    pal = THEMES.get(theme_name) or THEMES["standard"]
+    ttk_name = pal.get("ttk_theme", "forest-light")
+    style = ttk.Style(root)
+    if ttk_name not in style.theme_names():
+        tcl_path = os.path.join(get_resource_dir(), "themes",
+                                ttk_name + ".tcl")
+        if os.path.isfile(tcl_path):
+            try:
+                root.tk.call("source", tcl_path)
+            except tk.TclError:
+                pass
+    try:
+        style.theme_use(ttk_name)
+    except tk.TclError:
+        # тема не загрузилась — оставляем работоспособный clam
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+    return style.theme_use()
 
 
 # ---------- сетевые помощники ----------
@@ -900,8 +933,12 @@ class NotesApp:
                           "activeforeground", self._pal["btn_fg"],
                           "disabledforeground", self._pal["menu_disabled"])
 
+        # статус-бар на отдельном стиле Status.TLabel: его foreground
+        # всегда берётся из pal["status_fg"] и не перекрашивается
+        # общим стилем TLabel или картами темы forest-*
         self.status = ttk.Label(self.root, text=self.tr("status.ready"),
-                                anchor="w", padding=(8, 3))
+                                anchor="w", padding=(8, 3),
+                                style="Status.TLabel")
         self.status.pack(side="bottom", fill="x")
 
         # общая ширина обеих левых колонок — одна и та же, в пикселях
@@ -990,13 +1027,12 @@ class NotesApp:
             b.pack(fill="x", pady=0 if i == 0 else (2, 0))
             self.note_btns.append(b)
 
-        # v55: единый стиль ttk clam применяется сразу до первого
-        # apply_theme — кнопки во всех темах имеют одинаковую высоту,
-        # ручная фиксация высоты фреймов не требуется
-        try:
-            ttk.Style(self.root).theme_use("clam")
-        except tk.TclError:
-            pass
+        # v60: локальная тема Forest из themes/ (fallback — clam) ставится
+        # сразу до первого apply_theme; единые padding'ы кнопок задаёт
+        # последующий блок style.configure() в apply_theme(), поэтому
+        # высота фреймов не зависит от темы
+        apply_forest_ttk_theme(self.root,
+                               getattr(self, "theme_name", "standard"))
 
         self.notes_header = ttk.Label(mid_col, text=self.tr("ui.col.notes"),
                                       font=FONT_HEADER)
@@ -1692,12 +1728,10 @@ class NotesApp:
         if hasattr(self, "theme_var"):
             self.theme_var.set(name)
         style = ttk.Style(self.root)
-        # v55: единый движок ttk clam для всех трёх тем — при смене тем
-        # интерфейс не сдвигается
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
+        # v60: вместо жёсткого clam — локальная тема Forest из themes/
+        # (при ошибке функция сама откатывается на clam); единые
+        # padding'ы ниже гарантируют, что интерфейс не сдвинется
+        apply_forest_ttk_theme(self.root, name)
         # v55: единый padding у TButton/TMenubutton/TLabel во всех темах —
         # высота кнопок и подписей не зависит от темы
         for spec, params in (
@@ -1707,6 +1741,11 @@ class NotesApp:
                             # v55: padding 0 — высота подписей задаётся
                             # самим виджетом, не стилем
                             "padding": (0, 0)}),
+                # статус-бар: отдельный стиль, foreground строго status_fg,
+                # иначе общая перекраска TLabel перетирает его цветом win_fg
+                ("Status.TLabel", {"background": pal["win_bg"],
+                                   "foreground": pal["status_fg"],
+                                   "padding": (0, 0)}),
                 ("TEntry", {"fieldbackground": pal["entry_bg"],
                             "foreground": pal["entry_fg"]}),
                 ("Treeview", {"background": pal["tree_bg"],
@@ -1814,8 +1853,21 @@ class NotesApp:
             self.search_entry.config(fg=pal["search_entry_fg"])
         else:
             self._search_set_placeholder()
-        # статусная строка
-        self._safe_config(self.status, "foreground", pal["status_fg"])
+        # статусная строка: bg/fg задаются на самом виджете, а не только
+        # в стиле Status.TLabel. Причина: при смене ttk-темы
+        # (theme_use forest-*) Tk «материализует» уже разрешённые цвета
+        # в опции уровня виджета, и устаревший фон виджета перебивает
+        # новый стиль — после Ночь→День→Ночь светлый текст status_fg
+        # оставался на устаревшем светлом фоне и выглядел как
+        # «исчезнувший». Явная перенастройка виджета при каждом
+        # apply_theme гарантирует текст, фон win_bg и контрастный
+        # status_fg в любой последовательности переключений.
+        self._safe_config(self.status, "background", pal["win_bg"],
+                          "foreground", pal["status_fg"])
+        # страховка от пустого текста: если текст по какой-то причине
+        # пропал, возвращаем дежурное состояние «Готово»
+        if not str(self.status.cget("text") or "").strip():
+            self.status.config(text=self.tr("status.ready"))
         # подсветка в редакторе: ссылки и вхождения перекрашиваются по теме
         try:
             for t in self._link_tags:
@@ -4616,10 +4668,9 @@ if __name__ == "__main__":
     _activate_event = create_activate_event() if _si_enabled else None
     set_windows_taskbar_identity()
     root = tk.Tk()
-    try:
-        ttk.Style().theme_use("clam")  # единый движок ttk для всех тем
-    except tk.TclError:
-        pass
+    # v60: стартовая тема Forest из themes/ (fallback — clam); точная
+    # тема из app_settings.json применится в NotesApp.__init__ → apply_theme
+    apply_forest_ttk_theme(root)
     try:
         NotesApp(root, instance_mutex=_instance_mutex,
                  activate_event=_activate_event)

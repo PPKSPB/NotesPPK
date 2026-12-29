@@ -5,7 +5,7 @@ a = Analysis(
     ['note_app_v60.py'],
     pathex=[],
     binaries=[],
-    datas=[('totoro.ico', '.')],
+    datas=[('totoro.ico', '.'), ('themes', 'themes')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

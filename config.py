@@ -46,9 +46,9 @@ def get_resource_dir() -> str:
     """
     Возвращает каталог встроенных ресурсов.
 
-    При сборке PyInstaller --onefile ресурсы (totoro.ico) распаковываются
-    во временный каталог sys._MEIPASS; при запуске из исходников
-    возвращается каталог приложения (get_base_dir()).
+    При сборке PyInstaller --onefile ресурсы (totoro.ico, themes/*.tcl)
+    распаковываются во временный каталог sys._MEIPASS; при запуске
+    из исходников возвращается каталог приложения (get_base_dir()).
     """
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -182,76 +182,84 @@ SEARCH_RECOUNT_MS = 250   # пауза после набора запроса п
 RETRY_PUSH_MS = 15000     # пауза авто-повтора выгрузки после сбоя связи
 RETRY_STARTUP_MS = 3000   # пауза авто-повтора стартовой синхронизации (v44)
 
-# ---------- темы оформления (v51) ----------
-# Каждая тема — словарь цветов. «standard» повторяет классическую светлую
-# палитру Windows явными hex-кодами (без системных констант), чтобы тема
-# одинаково выглядела на едином движке ttk clam и не сдвигала интерфейс.
+# ---------- темы оформления (v51, v60: палитры Forest-ttk-theme) ----------
+# Каждая тема — словарь цветов. v60: основные цвета приведены в полное
+# соответствие с палитрами LauncherPPK (core_v18.py THEMES: windows/day/night)
+# для локальной темы Forest-ttk-theme из themes/ (без pip-зависимостей):
+# фирменный акцент #217346 (standard/night) и #C97A16 (day), фоны
+# #FFFFFF / #FFFDF4 / #313131. Ключ "ttk_theme" задаёт имя .tcl-темы
+# в папке themes/ для загрузки через tk.call("source", ...).
+# Специфичные ключи NotesPPK (banner_*, search_*, link, strip_*, menu_*
+# и др.) сохранены и гармонизированы с новыми палитрами.
 THEMES = {
     "standard": {
-        "win_bg": "#f0f0f0", "win_fg": "#000000",
-        "text_bg": "#ffffff", "text_fg": "#000000",
-        "editor_disabled_bg": "#f2f2f2",
-        "select_bg": "#0078d7", "select_fg": "#ffffff",
-        "insert": "#000000",
-        "entry_bg": "#ffffff", "entry_fg": "#000000",
-        "search_entry_fg": "#000000", "placeholder": "#a0a0a0",
-        "tree_bg": "#ffffff", "tree_fg": "#000000",
-        "btn_bg": "#e1e1e1", "btn_fg": "#000000",
-        "btn_active": "#e5f1fb",
-        "border": "#000000",
-        "strip_bg": "#e6e6e6", "strip_corner": "#d4d4d4",
-        "link": "#1155cc", "hint_fg": "#555555",
+        "ttk_theme": "forest-light",
+        "win_bg": "#ffffff", "win_fg": "#313131",
+        "text_bg": "#ffffff", "text_fg": "#313131",
+        "editor_disabled_bg": "#eeeeee",
+        "select_bg": "#d9ece1", "select_fg": "#313131",
+        "insert": "#313131",
+        "entry_bg": "#ffffff", "entry_fg": "#313131",
+        "search_entry_fg": "#313131", "placeholder": "#8c8c8c",
+        "tree_bg": "#ffffff", "tree_fg": "#313131",
+        "btn_bg": "#ffffff", "btn_fg": "#313131",
+        "btn_active": "#d9ece1",
+        "border": "#d0d0d0",
+        "strip_bg": "#f3f3f3", "strip_corner": "#d0d0d0",
+        "link": "#0078d7", "hint_fg": "#595959",
         "search_hit": "#fff3a0", "search_cur": "#ffc78f",
-        "banner_green": "#d9f2d9", "banner_yellow": "#fdf3d0",
-        "banner_red": "#fbd9d9", "banner_gray": "#ececec",
-        "banner_fg": "#1f1f1f", "banner_red_fg": "#8a1f1f",
-        "menu_bg": "#f0f0f0", "menu_fg": "#000000",
-        "menu_active_bg": "#0078d7",
-        "menu_active_fg": "#ffffff",
-        "menu_disabled": "#a0a0a0", "status_fg": "#000000",
+        "banner_green": "#c8ebd6", "banner_yellow": "#fbf0d9",
+        "banner_red": "#f5d6d3", "banner_gray": "#f3f3f3",
+        "banner_fg": "#313131", "banner_red_fg": "#c42b1c",
+        "menu_bg": "#ffffff", "menu_fg": "#313131",
+        "menu_active_bg": "#d9ece1",
+        "menu_active_fg": "#313131",
+        "menu_disabled": "#8c8c8c", "status_fg": "#313131",
     },
     "day": {
-        "win_bg": "#faf7f0", "win_fg": "#33332d",
-        "text_bg": "#fffdf7", "text_fg": "#2d2d28",
-        "editor_disabled_bg": "#efe9dc",
-        "select_bg": "#f5d76e", "select_fg": "#33332d",
-        "insert": "#2d2d28",
-        "entry_bg": "#fffdf7", "entry_fg": "#2d2d28",
-        "search_entry_fg": "#2d2d28", "placeholder": "#b0a58c",
-        "tree_bg": "#fffdf7", "tree_fg": "#2d2d28",
-        "btn_bg": "#f3ead6", "btn_fg": "#33332d",
-        "btn_active": "#e8dcb8",
-        "border": "#000000",
-        "strip_bg": "#e8dfc9", "strip_corner": "#d8cba8",
-        "link": "#0b5cd5", "hint_fg": "#7a7260",
+        "ttk_theme": "forest-day",
+        "win_bg": "#fffdf4", "win_fg": "#2f2a1e",
+        "text_bg": "#fffdf4", "text_fg": "#2f2a1e",
+        "editor_disabled_bg": "#f5eed8",
+        "select_bg": "#f4e2be", "select_fg": "#2f2a1e",
+        "insert": "#2f2a1e",
+        "entry_bg": "#fffdf4", "entry_fg": "#2f2a1e",
+        "search_entry_fg": "#2f2a1e", "placeholder": "#7a7260",
+        "tree_bg": "#fffdf4", "tree_fg": "#2f2a1e",
+        "btn_bg": "#fffdf4", "btn_fg": "#2f2a1e",
+        "btn_active": "#f4e2be",
+        "border": "#d8cca8",
+        "strip_bg": "#f5eed8", "strip_corner": "#d8cca8",
+        "link": "#c97a16", "hint_fg": "#5e5747",
         "search_hit": "#ffe9a0", "search_cur": "#ffcf8f",
-        "banner_green": "#d8f0cf", "banner_yellow": "#fdf0c8",
-        "banner_red": "#fbd6d0", "banner_gray": "#efeadd",
-        "banner_fg": "#33332d", "banner_red_fg": "#9c2f22",
-        "menu_bg": "#faf7f0", "menu_fg": "#33332d",
-        "menu_active_bg": "#f0e4c4", "menu_active_fg": "#33332d",
-        "menu_disabled": "#b0a58c", "status_fg": "#33332d",
+        "banner_green": "#d2ecc8", "banner_yellow": "#f4e2be",
+        "banner_red": "#f3d3ce", "banner_gray": "#f5eed8",
+        "banner_fg": "#2f2a1e", "banner_red_fg": "#b82a1e",
+        "menu_bg": "#fffdf4", "menu_fg": "#2f2a1e",
+        "menu_active_bg": "#f4e2be", "menu_active_fg": "#2f2a1e",
+        "menu_disabled": "#7a7260", "status_fg": "#2f2a1e",
     },
     "night": {
-        "win_bg": "#1e1e1e", "win_fg": "#dcdcdc",
-        "text_bg": "#1e1e1e", "text_fg": "#dcdcdc",
-        "editor_disabled_bg": "#262626",
-        "select_bg": "#2d5a8a", "select_fg": "#ffffff",
-        "insert": "#dcdcdc",
-        "entry_bg": "#252526", "entry_fg": "#dcdcdc",
-        "search_entry_fg": "#dcdcdc", "placeholder": "#777777",
-        "tree_bg": "#1e1e1e", "tree_fg": "#dcdcdc",
-        "btn_bg": "#333333", "btn_fg": "#dcdcdc",
-        "btn_active": "#454545",
-        "border": "#000000",
-        "strip_bg": "#333333", "strip_corner": "#3d3d3d",
-        "link": "#6cb6ff", "hint_fg": "#9a9a9a",
+        "ttk_theme": "forest-dark",
+        "win_bg": "#313131", "win_fg": "#eeeeee",
+        "text_bg": "#292929", "text_fg": "#eeeeee",
+        "editor_disabled_bg": "#242424",
+        "select_bg": "#254a36", "select_fg": "#eeeeee",
+        "insert": "#eeeeee",
+        "entry_bg": "#292929", "entry_fg": "#eeeeee",
+        "search_entry_fg": "#eeeeee", "placeholder": "#7a7a7a",
+        "tree_bg": "#292929", "tree_fg": "#eeeeee",
+        "btn_bg": "#3a3a3a", "btn_fg": "#eeeeee",
+        "btn_active": "#254a36",
+        "border": "#525252",
+        "strip_bg": "#282828", "strip_corner": "#525252",
+        "link": "#38b770", "hint_fg": "#b5b5b5",
         "search_hit": "#4a4426", "search_cur": "#6b4a2a",
-        "banner_green": "#1f3a1f", "banner_yellow": "#4a3f14",
-        "banner_red": "#4a1f1f", "banner_gray": "#2d2d2d",
-        "banner_fg": "#dcdcdc", "banner_red_fg": "#ff9a9a",
-        "menu_bg": "#252526", "menu_fg": "#dcdcdc",
-        "menu_active_bg": "#3d5a80", "menu_active_fg": "#ffffff",
-        "menu_disabled": "#777777", "status_fg": "#dcdcdc",
+        "banner_green": "#28593d", "banner_yellow": "#4a3f14",
+        "banner_red": "#4a1f1f", "banner_gray": "#282828",
+        "banner_fg": "#eeeeee", "banner_red_fg": "#f27066",
+        "menu_bg": "#383838", "menu_fg": "#eeeeee",
+        "menu_active_bg": "#254a36", "menu_active_fg": "#eeeeee",
+        "menu_disabled": "#7a7a7a", "status_fg": "#eeeeee",
     },
 }

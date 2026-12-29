@@ -13,6 +13,18 @@ provider switching; the "Exit" item in the Options menu.
 Entry point — note_app_v60.py. 9-module structure.
 Full version history v06–v59 — see CHANGELOG.md.
 
+Updated: 29.12.2026 — v60, Stage 3 closed (automated audit + UI
+theme): 3.1) automated UI and logic audit — tests/test_ui_audit.py
+(5 UI checks) + tests/test_core_logic.py (25 logic checks), 30
+tests in total, all PASS; reports in Test_Results/audit_report.md
+and Test_Results/core_report.md; 3.2) local Forest-ttk-theme
+integration — themes/ folder (forest-light / forest-day /
+forest-dark + PNG assets, MIT, author rdbende —
+themes/LICENSE_Forest.txt), the apply_forest_ttk_theme() module
+function with a reliable clam-engine fallback, THEMES palettes
+synced with LauncherPPK (accents #217346 / #C97A16), the themes/
+folder added to NotesPPK.spec.
+
 ## Status
 
 - **Current version: v59 (closed, released 28.12.2026).**
@@ -73,6 +85,20 @@ Full version history v06–v59 — see CHANGELOG.md.
   get_resource_dir() in config.py (sys.frozen, sys._MEIPASS),
   BASE_DIR / DATA_DIR / IS_PORTABLE constants, portable mode via
   portable.flag.
+- **Local Forest-ttk-theme (v60, Stage 3.2):** the three appearance
+  themes ("Standard Windows" / "Day" / "Night") are built on the
+  local Forest-ttk-theme in the themes/ folder (author: rdbende,
+  MIT license — themes/LICENSE_Forest.txt), loaded via
+  tk.call("source", …) by apply_forest_ttk_theme() without any
+  third-party pip packages; on any failure the app falls back to
+  the clam engine, and unified paddings keep the layout stable
+  when switching themes; the THEMES palettes are synced with
+  LauncherPPK (accents #217346 / #C97A16).
+- **Automated audit (v60, Stage 3.1):** tests/test_ui_audit.py +
+  tests/test_core_logic.py — 30 tests in total, all PASS (hidden
+  Tk window, all themes × ru/en, "Cancel" button on the right,
+  Esc, raw localization keys; core logic — storage, DPAPI, merge,
+  importer, E2E); reports in Test_Results/.
 
 ## Data files (DATA_DIR)
 
