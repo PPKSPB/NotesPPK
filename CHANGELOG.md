@@ -23,6 +23,17 @@
   «По имени файла», автофокус и закрытие по `Esc`.
 - Коммит `97a9ef5`: «v60: move import menu item, fix import dialog
   focus/Esc, add note move in rename dialog».
+- 29.12.2026 — выход и проверка сборки v60: реализован и проверен
+  импорт заметок из Evernote (.enex / ENML) и текстовых файлов
+  (.txt, .md); добавлены 30 изолированных автотестов
+  (tests/test_ui_audit.py и tests/test_core_logic.py); интегрирована
+  локальная тема Forest-ttk-theme (автор rdbende, MIT) с
+  синхронизацией трёх тем с LauncherPPK; успешно собрана и проверена
+  автономная сборка dist\NotesPPK.exe (PyInstaller 6.22.3,
+  ~13.07 МБ).
+- В ближайших планах: живой тест Google Drive после регистрации
+  зарубежного Google-аккаунта для OAuth Client ID и замена заглушки
+  totoro.ico на фирменную иконку NotesPPK.ico.
 
 ## История версий
 

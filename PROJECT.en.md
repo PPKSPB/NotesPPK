@@ -25,6 +25,18 @@ function with a reliable clam-engine fallback, THEMES palettes
 synced with LauncherPPK (accents #217346 / #C97A16), the themes/
 folder added to NotesPPK.spec.
 
+Updated: 29.12.2026 — v60 release and build verification: note
+import from Evernote (.enex / ENML) and text files (.txt, .md)
+implemented and verified; 30 isolated automated tests added
+(tests/test_ui_audit.py and tests/test_core_logic.py); the local
+Forest-ttk-theme integrated (author rdbende, MIT) with the three
+themes synced with LauncherPPK; the standalone dist\NotesPPK.exe
+build successfully created and verified (PyInstaller 6.22.3,
+~13.07 MB). Next in the plans: a live Google Drive test after
+registering a foreign Google account for the OAuth Client ID, and
+replacing the totoro.ico placeholder with the official NotesPPK.ico
+icon.
+
 ## Status
 
 - **Current version: v59 (closed, released 28.12.2026).**
