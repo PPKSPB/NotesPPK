@@ -853,7 +853,8 @@ class NotesApp:
         if token:
             self.start_sync()
         else:
-            self._banner_tr("banner.no_token", "gray")
+            self._banner_tr("banner.no_token", "gray",
+                            name=self._cloud_name())
             self._apply_startup()
             # v57, шаг 3: мастер первого запуска при чистом старте — нет базы
             # заметок и нет токена; свёрнутый старт и повторные запуски
@@ -1245,11 +1246,13 @@ class NotesApp:
             state="disabled")
         sync_menu.add_command(
             label=self.tr("cloud.reconnect_item" if read_token(pid)
-                          else "cloud.connect_item", name=cloud_name),
+                          else "menu.sync.connect", name=cloud_name),
             command=lambda: self.root.after(10, self.connect_dialog))
-        sync_menu.add_command(label=self.tr("menu.sync.now"),
-                              command=self.start_sync)
-        sync_menu.add_command(label=self.tr("menu.sync.pull"),
+        sync_menu.add_command(
+            label=self.tr("menu.sync.now"),
+            command=self.start_sync)
+        # правка 29.12.2026: активное облако в подписях через {name}
+        sync_menu.add_command(label=self.tr("menu.sync.pull", name=cloud_name),
                               command=self.pull_from_cloud)
         # Шаг 4.3: E2E-шифрование заметок в облаке (NPPK1)
         sync_menu.add_command(
@@ -1257,8 +1260,9 @@ class NotesApp:
                           else "e2e.menu_enable"),
             command=lambda: self.root.after(10, self._toggle_e2e_encryption))
         sync_menu.add_separator()
-        sync_menu.add_command(label=self.tr("menu.sync.disconnect"),
-                              command=lambda: self.root.after(10, self.disconnect_disk))
+        sync_menu.add_command(
+            label=self.tr("menu.sync.disconnect", name=cloud_name),
+            command=lambda: self.root.after(10, self.disconnect_disk))
         # переключение на другой провайдер: подтверждение и сброс бейзлайна
         other_pid = (PROVIDER_GDRIVE if pid == PROVIDER_YANDEX
                      else PROVIDER_YANDEX)
@@ -1443,8 +1447,10 @@ class NotesApp:
         self.build_sync_menu()
         tray = getattr(self, "tray", None)
         if tray is not None:
+            # правка 29.12.2026: пункт синхронизации трея — с именем
+            # активного провайдера (tray.sync содержит {name})
             tray.set_menu_labels(self.tr("tray.open"),
-                                 self.tr("tray.sync"),
+                                 self.tr("tray.sync", name=self._cloud_name()),
                                  self.tr("tray.exit"))
         self.sec_header.config(text=self.tr("ui.col.sections"))
         # заголовок «Заметки»: обычный или со счётчиком поиска — через
@@ -1513,7 +1519,7 @@ class NotesApp:
             # v58, шаг 3А: подписи меню трея из локализации; при смене
             # языка обновляются через set_menu_labels() в refresh_ui_texts
             menu_open_label=self.tr("tray.open"),
-            menu_sync_label=self.tr("tray.sync"),
+            menu_sync_label=self.tr("tray.sync", name=self._cloud_name()),
             menu_exit_label=self.tr("tray.exit"),
             icon_path=ICON_FILE,
         )
@@ -3230,7 +3236,8 @@ class NotesApp:
             self._banner_tr("banner.sync_running", "yellow")
             return
         if not read_token():
-            self._banner_tr("banner.no_token_push", "red")
+            self._banner_tr("banner.no_token_push", "red",
+                            name=self._cloud_name())
             return
         if self.current_section and self.current_note:
             self._write_note_if_changed()
@@ -3574,7 +3581,8 @@ class NotesApp:
         token = read_token()
         if not token:
             self._manual_sync = False
-            self._banner_tr("banner.no_token", "gray")
+            self._banner_tr("banner.no_token", "gray",
+                            name=self._cloud_name())
             self._set_editing(False)
             return
         self.sync_running = True
@@ -3618,7 +3626,8 @@ class NotesApp:
         """Сбой выгрузки во время работы: красный баннер с причиной,
         редактор снова активен — правки лежат локально и не потеряются;
         выгрузка повторится автоматически (или по Ctrl+S)."""
-        self._banner_tr("banner.push_fail", "red", reason=reason)
+        self._banner_tr("banner.push_fail", "red", reason=reason,
+                        name=self._cloud_name())
         self._set_editing(True)
         self.sync_running = False
         self._schedule_retry()
@@ -3801,7 +3810,8 @@ class NotesApp:
         # v53fix2 (B): «Выгружаю…» — только после сверки метаданных.
         # До этого — честное «Сверяю…»: при чужой версии на ЯДиске баннер
         # не будет обманывать «Выгружаю…», а сменится на «слияние».
-        self._banner_tr("banner.checking", "yellow")  # №4: редактор остаётся активным
+        self._banner_tr("banner.checking", "yellow",  # №4: редактор остаётся активным
+                        name=self._cloud_name())
 
         def worker():
             # правка 04.12.2026: перед PUT — «второй GET». Чужие правки
@@ -3860,11 +3870,13 @@ class NotesApp:
             self._write_note_if_changed()
         token = read_token()
         if not token:
-            self._banner_tr("banner.no_token_pull", "gray")
+            self._banner_tr("banner.no_token_pull", "gray",
+                            name=self._cloud_name())
             return
         self.sync_running = True
         self._set_editing(False)
-        self._banner_tr("banner.downloading", "yellow")
+        self._banner_tr("banner.downloading", "yellow",
+                        name=self._cloud_name())
         threading.Thread(target=self._pull_worker, args=(token,), daemon=True).start()
 
     def _pull_worker(self, token):
@@ -3952,7 +3964,8 @@ class NotesApp:
                 # 10-секундной паузы IDLE_PUSH_MS
                 self.schedule_push(immediate=True)
                 return
-            self._banner_tr("banner.no_new", "green")
+            self._banner_tr("banner.no_new", "green",
+                            name=self._cloud_name())
             return
         # v53fix2 (A): до открытия диалога отменяем отложенные таймеры и
         # ставим честный баннер — иначе «Выгружаю на Яндекс Диск…» от уже
@@ -3997,7 +4010,8 @@ class NotesApp:
         if conflicts or del_conflicts:
             verdict = ask_summary(self.root, self._pal, n_all, len(conflicts),
                                   len(deletes) + len(del_conflicts),
-                                  loc=self.loc)
+                                  loc=self.loc,
+                                  cloud_name=self._cloud_name())
             if verdict == "defer":
                 self._merge_deferred = True
                 self._banner_tr("banner.conflict_deferred", "yellow")
@@ -4006,7 +4020,8 @@ class NotesApp:
                 for key in conflicts:
                     choice = ask_conflict(self.root, self._pal, key,
                                           _notes_index(self.data).get(key) or {},
-                                          ri.get(key) or {}, loc=self.loc)
+                                          ri.get(key) or {}, loc=self.loc,
+                                          cloud_name=self._cloud_name())
                     if choice == "defer":
                         # «сейчас ничего не менять»: ранее выбранные решения не применяются
                         self._merge_deferred = True
@@ -4021,7 +4036,8 @@ class NotesApp:
                     local_idx = _notes_index(self.data)
                     kind = "deleted_there" if key in local_idx else "deleted_here"
                     choice = ask_delete_conflict(self.root, self._pal, key, kind,
-                                                 ri.get(key) or {}, loc=self.loc)
+                                                 ri.get(key) or {}, loc=self.loc,
+                                                 cloud_name=self._cloud_name())
                     if choice in (None, "defer"):
                         self._merge_deferred = True
                         self._banner_tr("banner.conflict_deferred", "yellow")
@@ -4147,7 +4163,8 @@ class NotesApp:
                             or bool(self._dirty_keys) or self._struct_dirty)
             if needs_upload:
                 self._banner_tr("banner.update_downloaded", "yellow",
-                                changed=changed, deleted=deleted)
+                                changed=changed, deleted=deleted,
+                                name=self._cloud_name())
                 # v55: выбор в диалоге сделан — выгрузка практически
                 # мгновенно, без 10-секундной паузы бездействия
                 self.schedule_push(immediate=True)
@@ -4156,7 +4173,8 @@ class NotesApp:
                     # там»: локально менять нечего, но решение надо выгрузить
                     self._set_pending_state()
             else:
-                self._ready_banner("banner.synced_pull")
+                self._ready_banner("banner.synced_pull",
+                                   name=self._cloud_name())
         else:
             # скачанного не было (конфликты решены в пользу локальных версий).
             # В снимке выше решённые заметки помечены как «изменённые локально»:
@@ -4174,14 +4192,16 @@ class NotesApp:
             # в пользу ЯДиска, выгружать нечего — зелёный «Синхронизировано»
             if self._dirty_keys:
                 self._set_pending_state()
-                self._banner_tr("banner.update_local_kept", "yellow")
+                self._banner_tr("banner.update_local_kept", "yellow",
+                                name=self._cloud_name())
             elif payload.get("upload"):
                 # нет ни решений, ни скачивания, но локально есть заметки,
                 # которых нет на ЯДиске (или удаление при спокойном ЯДиске) —
                 # выгрузить, чтобы изменение дошло до второй машины
                 self._set_pending_state()
             else:
-                self._banner_tr("banner.update_local_saved", "green")
+                self._banner_tr("banner.update_local_saved", "green",
+                                name=self._cloud_name())
 
 
     def _handle_event(self, msg):
@@ -4239,7 +4259,8 @@ class NotesApp:
                 self.sync_running = False
                 self._refresh_cloud_texts()  # выгружено всё, что было в модели
         elif kind == "upload_starting":
-            self._banner_tr("banner.uploading", "yellow")
+            self._banner_tr("banner.uploading", "yellow",
+                            name=self._cloud_name())
         elif kind == "pushfail":
             # сбой выгрузки во время работы: правки сохранены локально,
             # редактор остаётся активен, выгрузка повторится автоматически
@@ -4253,7 +4274,8 @@ class NotesApp:
             # изменение данных, а не «Нет» с молчаливой выгрузкой локальных
             self.sync_running = False
             self._manual_sync = False  # v60 fix: ручная сверка дошла до вопроса — флаг снимаем
-            choice = ask_no_baseline(self.root, self._pal, loc=self.loc)
+            choice = ask_no_baseline(self.root, self._pal, loc=self.loc,
+                                     cloud_name=self._cloud_name())
             if choice in ("download", "upload"):
                 self.baseline_choice = choice
                 self.start_sync()
@@ -4274,11 +4296,12 @@ class NotesApp:
             self._handle_merge(payload)
         elif kind == "auth":
             self._manual_sync = False  # v60 fix: ручная сверка прервана авторизацией
-            self._banner_tr("banner.token_invalid", "red")
+            self._banner_tr("banner.token_invalid", "red",
+                            name=self._cloud_name())
             self._set_editing(False)
             self.sync_running = False
             if ask_confirm(self.root, self._pal,
-                           self.tr("msg.disk.title"),
+                           self.tr("msg.disk.title", name=self._cloud_name()),
                            self.tr("msg.disk.token_expired.msg"),
                            ok_text=self.tr("msg.disk.token_ok"),
                            loc=self.loc):
@@ -4298,6 +4321,10 @@ class NotesApp:
             if pwd:
                 save_e2e_password(pwd)
                 set_e2e_enabled(True)
+                # фикс 30.12.2026: авто-включение E2E по верному паролю —
+                # пункт меню перестраивается сразу, иначе до перезапуска
+                # он показывал бы «Включить…» при уже включённом шифровании
+                self.build_sync_menu()
                 self.start_sync()
             else:
                 # отмена: безопасный режим ожидания — синхронизация
@@ -4325,7 +4352,7 @@ class NotesApp:
             self._struct_dirty = False
             self._pending = False  # 2.4: скачанное не надо выгружать (v52: сброс учётных наборов)
             self._manual_sync = False  # v60 fix: ручная сверка завершена скачиванием
-            self._ready_banner("banner.synced_pull")
+            self._ready_banner("banner.synced_pull", name=self._cloud_name())
         elif kind == "net_ok_result":
             ok, on_ok, on_fail = payload   # ответ фоновой проверки связи (№5)
             if ok and on_ok:
@@ -4338,9 +4365,11 @@ class NotesApp:
             # v55 (баг 2): пустая локальная база — честный баннер, а не
             # «скачиваю заметки» о непонятно чём
             if not self.data:
-                self._banner_tr("banner.download_empty_local", "yellow")
+                self._banner_tr("banner.download_empty_local", "yellow",
+                                name=self._cloud_name())
             else:
-                self._banner_tr("banner.download_notes", "yellow")
+                self._banner_tr("banner.download_notes", "yellow",
+                                name=self._cloud_name())
             threading.Thread(target=lambda: self.q.put(
                 self._do_download(read_token(), payload)), daemon=True).start()
         elif kind == "conflict":
@@ -4412,7 +4441,7 @@ class NotesApp:
         # токена ещё нет
         self._merge_deferred = False
         self._set_editing(False)
-        self._banner_tr("banner.no_token", "gray")
+        self._banner_tr("banner.no_token", "gray", name=self._cloud_name())
         self.connect_dialog()
 
     def _cloud_display_name(self, pid: str) -> str:
@@ -4420,6 +4449,12 @@ class NotesApp:
         (шаг 3.4b): «Google Drive» или «Яндекс Диск» по идентификатору."""
         return self.tr("cloud.gdrive" if pid == PROVIDER_GDRIVE
                        else "cloud.yandex")
+
+    def _cloud_name(self) -> str:
+        """Имя текущего облачного провайдера для баннеров синхронизации
+        (правка 29.12.2026): вместо хардкода «Яндекс Диск» подставляется
+        активный провайдер («Google Drive» / «Яндекс Диск»)."""
+        return self._cloud_display_name(get_cloud_provider_id())
 
     def _cleanup_cloud_provider(self, pid: str, delete_remote: bool) -> None:
         """Шаг 3.4b: очистка данных прежнего провайдера. delete_remote=False —
@@ -4477,10 +4512,11 @@ class NotesApp:
     def _toggle_e2e_encryption(self):
         """Шаг 4.3: включение/отключение E2E-шифрования заметок в облаке.
         Включение: диалог мастер-пароля → сохранение в DPAPI-хранилище
-        (e2e_key.json) → флаг e2e_enabled → полная сверка (создаст
-        notes_data.enc) → с короткой паузой удаление открытого файла из
-        облака. Отключение: подтверждение → сброс флага и пароля →
-        выгрузка открытого notes_data.json → удаление notes_data.enc."""
+        (e2e_key.json) → флаг e2e_enabled → сброс старого состояния облака
+        и выгрузка notes_data.enc (first_time=True) → удаление открытого
+        файла из облака. Отключение: подтверждение → сброс флага и пароля
+        → тот же сброс + выгрузка открытого notes_data.json → удаление
+        notes_data.enc."""
         if self.sync_running:
             return  # идёт синхронизация — переключение отложено
         if not is_e2e_enabled():
@@ -4494,19 +4530,19 @@ class NotesApp:
                              self.tr("e2e.setup_title"), err, loc=self.loc)
                 return
             set_e2e_enabled(True)
+            # фикс 30.12.2026: подпись пункта меню E2E обновляется сразу —
+            # без пересборки меню до перезапуска оставалась устаревшая
+            # надпись «Включить шифрование облака…» при уже включённом
+            # шифровании (и наоборот после отключения)
+            self.build_sync_menu()
             self._banner_tr("e2e.enabled_ok", "green")
             if read_token():
-                self.start_sync()  # полная сверка: выгрузит notes_data.enc
                 plain_name = (GDRIVE_REMOTE_FILENAME
                               if get_cloud_provider_id() == PROVIDER_GDRIVE
                               else REMOTE_FILENAME)
-
-                def delete_plain():
-                    # короткая пауза: даём выгрузке завершиться, затем
-                    # зачищаем из облака открытый файл (без пароля)
-                    time.sleep(5)
-                    delete_cloud_file(filename=plain_name)
-                threading.Thread(target=delete_plain, daemon=True).start()
+                # фикс 29.12.2026: вместо start_sync — сброс устаревшего
+                # состояния и выгрузка нового файла с first_time=True
+                self._e2e_resync_after_toggle(plain_name)
         else:
             if not ask_confirm(self.root, self._pal,
                                self.tr("e2e.disable_title"),
@@ -4515,14 +4551,47 @@ class NotesApp:
                 return  # пользователь отказался от отключения
             set_e2e_enabled(False)
             remove_e2e_password()
+            # фикс 30.12.2026: пункт меню сразу переключается на
+            # «Включить шифрование облака…» — раньше оставалась старая
+            # подпись «Отключить…» до перезапуска/смены языка
+            self.build_sync_menu()
             self._banner_tr("e2e.disabled_ok", "green")
             if read_token():
-                self.start_sync()  # выгрузит открытый notes_data.json
+                # фикс 29.12.2026: тот же путь — старый etag от .enc
+                # больше не участвует в сверке
+                self._e2e_resync_after_toggle(E2E_REMOTE_FILENAME)
 
-                def delete_enc():
-                    time.sleep(5)  # пауза: открытая версия уже на месте
-                    delete_cloud_file(filename=E2E_REMOTE_FILENAME)
-                threading.Thread(target=delete_enc, daemon=True).start()
+    def _e2e_resync_after_toggle(self, stale_remote_name):
+        """Фоновый поток после переключения E2E: сбросить устаревшее
+        состояние облака, выгрузить новый файл и удалить файл старого
+        формата.
+
+        Фикс 29.12.2026: в notes_sync*.json оставались remote_etag /
+        remote_modified от файла СТАРОГО формата (notes_data.json против
+        notes_data.enc), поэтому немедленная выгрузка падала с
+        «etag не совпал» (RemoteChanged → красный баннер). Перезаписываем
+        состояние пустыми значениями до выгрузки и отправляем новый файл
+        с first_time=True; после успешной выгрузки do_upload сам фиксирует
+        свежий etag/modifiedTime нового файла (их и сохраняем), и только
+        затем удаляем старый файл из облака — при сбое выгрузки облачная
+        копия старого формата остаётся нетронутой."""
+        token = read_token()
+        if not token:
+            return
+
+        def worker():
+            try:
+                # старое состояние относится к старому формату файла —
+                # сбрасываем, чтобы сверка etag не давала ложный конфликт
+                save_sync_info({"remote_etag": "", "remote_modified": ""})
+                ok, _msg = self._do_upload(token, first_time=True)
+            except Exception:
+                ok = False
+            if not ok:
+                return  # выгрузка не прошла — старый файл в облаке не трогаем
+            time.sleep(5)  # пауза: даём Drive завершить запись нового файла
+            delete_cloud_file(filename=stale_remote_name)
+        threading.Thread(target=worker, daemon=True).start()
 
     def disconnect_disk(self):
         # v55: собственный диалог вместо системного messagebox — единый
@@ -4530,8 +4599,10 @@ class NotesApp:
         # Шаг 3.4b: один вопрос — отключить и (по желанию Да) удалить
         # файл заметок из облака; «Оставить копию» стирает только локальный вход
         pid = get_cloud_provider_id()
+        # правка 29.12.2026: заголовок отключения — с именем активного облака
         ans = ask_confirm(self.root, self._pal,
-                          self.tr("msg.disconnect.title"),
+                          self.tr("msg.disconnect.title",
+                                  name=self._cloud_display_name(pid)),
                           self.tr("cloud.disconnect_msg",
                                   name=self._cloud_display_name(pid)),
                           yes_text=self.tr("cloud.btn_delete_remote"),
@@ -4539,7 +4610,7 @@ class NotesApp:
                           loc=self.loc)
         self._cleanup_cloud_provider(pid, delete_remote=bool(ans))
         self._set_editing(False)
-        self._banner_tr("banner.no_token", "gray")
+        self._banner_tr("banner.no_token", "gray", name=self._cloud_name())
 
     # ---------- завершение ----------
 
@@ -4586,7 +4657,7 @@ class NotesApp:
             return
         # есть несохранённые изменения: честный баннер ДО начала блокирующей выгрузки
         self._set_editing(False)               # редактор сереет, как при обычной синхронизации
-        self._banner_tr("banner.uploading", "yellow")
+        self._banner_tr("banner.uploading", "yellow", name=self._cloud_name())
         self.root.update()                     # принудительная перерисовка до блокировки потока
         # правка 04.12.2026: при закрытии чужие правки на ЯДиске не затираем.
         # Перед PUT сверяем метаданные ЯДиска: файл там менялся — выгрузку
@@ -4598,7 +4669,8 @@ class NotesApp:
         except Exception:
             state = "error"
         if state == "changed":
-            self._banner_tr("banner.remote_changed", "yellow")
+            self._banner_tr("banner.remote_changed", "yellow",
+                            name=self._cloud_name())
             self.root.update()
             self.root.after(2500, self._final_destroy)   # время прочитать пояснение (иконка трея уничтожится, v56)
             return

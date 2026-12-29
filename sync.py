@@ -308,14 +308,20 @@ class YandexDiskProvider(CloudProvider):
 
     def get_meta(self, token: Optional[str],
                  timeout: float = REQUEST_TIMEOUT) -> Tuple[str, str, str]:
-        """Метаданные активного файла (шаг 4.2): сначала проверяется
-        шифртекст notes_data.enc — если он есть в облаке, его метаданные
-        и возвращаются; нет связи/авторизации — состояние возвращается
-        сразу; файла .enc нет — проверяется обычный notes_data.json."""
-        state, etag, modified = self._meta_for(token, E2E_REMOTE_PATH, timeout)
-        if state in ("ok", "no_net", "auth"):
-            return state, etag, modified
-        # not_found (или иная ошибка .enc) — смотрим обычный файл
+        """Метаданные активного файла (фикс 29.12.2026 — выравнивание с
+        GoogleDriveProvider): при включённом E2E сначала шифртекст
+        notes_data.enc (если его нет — открытый notes_data.json); при
+        выключенном E2E опрашивается ТОЛЬКО notes_data.json. Остаточный
+        .enc в облаке не подменяет etag активного файла — иначе upload_bytes
+        выгружал бы .json, а get_meta возвращал etag от .enc, и
+        remote_state_for_put ложно объявлял «etag не совпал»."""
+        if is_e2e_enabled():
+            state, etag, modified = self._meta_for(token, E2E_REMOTE_PATH,
+                                                   timeout)
+            if state in ("ok", "no_net", "auth"):
+                return state, etag, modified
+            # E2E включён, но .enc ещё не выгружен — смотрим открытый файл
+            return self._meta_for(token, REMOTE_PATH, timeout)
         return self._meta_for(token, REMOTE_PATH, timeout)
 
     def _download_for(self, token: Optional[str], path: str, timeout: float
@@ -346,12 +352,17 @@ class YandexDiskProvider(CloudProvider):
     def download_bytes(self, token: Optional[str],
                        timeout: float = REQUEST_TIMEOUT
                        ) -> Tuple[str, Optional[bytes], str]:
-        """Скачивание активного файла (шаг 4.2): сначала шифртекст
-        notes_data.enc; нет связи/авторизации — состояние возвращается
-        сразу; .enc нет (http:404) — скачивается обычный notes_data.json."""
-        state, raw, etag = self._download_for(token, E2E_REMOTE_PATH, timeout)
-        if state in ("ok", "no_net", "auth"):
-            return state, raw, etag
+        """Скачивание активного файла (фикс 29.12.2026 — выравнивание с
+        GoogleDriveProvider): то же правило выбора пути, что у get_meta —
+        при включённом E2E сначала шифртекст notes_data.enc (нет — открытый
+        notes_data.json), при выключенном E2E скачивается ТОЛЬКО
+        notes_data.json; остаточный .enc в облаке игнорируется."""
+        if is_e2e_enabled():
+            state, raw, etag = self._download_for(token, E2E_REMOTE_PATH,
+                                                  timeout)
+            if state in ("ok", "no_net", "auth"):
+                return state, raw, etag
+            return self._download_for(token, REMOTE_PATH, timeout)
         return self._download_for(token, REMOTE_PATH, timeout)
 
     def _ensure_remote_dir(self, token: Optional[str], timeout: float
@@ -468,16 +479,20 @@ class YandexDiskProvider(CloudProvider):
 # ---------- Google Drive (шаг 2.3) ----------
 
 def _gdrive_etag(file_dict: Optional[Dict[str, Any]]) -> str:
-    """Эмулированный ETag файла Google Drive: id:md5Checksum:version.
+    """Эмулированный ETag файла Google Drive: id:md5Checksum (без version).
 
-    У Google Drive нет заголовка ETag и If-Match для media-загрузок;
-    при любом изменении содержимого меняются md5Checksum и version,
-    поэтому тройка даёт надёжный эталон «своей» версии файла."""
+    У Google Drive нет заголовка ETag и If-Match для media-загрузок.
+    Поле version нестабильно: Drive меняет его при внутренних операциях
+    без изменения содержимого, а ответы files.list / files.update могут
+    возвращать его отсутствующим или отличающимся (фикс 29.12.2026 —
+    ложный конфликт «обе версии изменены» при повторной синхронизации).
+    Поэтому эталон строится ТОЛЬКО по неизменным при отсутствии правок
+    полям id + md5Checksum: md5Checksum меняется лишь при изменении
+    содержимого файла."""
     if not isinstance(file_dict, dict):
         return ""
     return (f"{file_dict.get('id', '')}:"
-            f"{file_dict.get('md5Checksum', '')}:"
-            f"{file_dict.get('version', '')}")
+            f"{file_dict.get('md5Checksum', '')}")
 
 
 class GoogleDriveProvider(CloudProvider):
@@ -555,8 +570,10 @@ class GoogleDriveProvider(CloudProvider):
         """
         name = filename or GDRIVE_REMOTE_FILENAME
         q = urllib.parse.quote(f"name='{name}' and trashed=false")
+        # фикс 29.12.2026: version из fields исключён — нестабильное поле
+        # не должно попадать ни в etag (_gdrive_etag), ни в сравнения
         url = (f"{GDRIVE_API_ROOT}/files?spaces=appDataFolder&q={q}"
-               f"&fields=files(id,name,md5Checksum,modifiedTime,version)"
+               f"&fields=files(id,name,md5Checksum,modifiedTime)"
                f"&pageSize=1")
         status, meta = self._request("GET", url, access_token, timeout=timeout)
         if status is None:
@@ -590,7 +607,7 @@ class GoogleDriveProvider(CloudProvider):
                   ) -> Tuple[str, str, str]:
         """get_meta для конкретного имени файла в appDataFolder. Состояния —
         общий контракт CloudProvider; ETag — эмулированный
-        id:md5Checksum:version (_gdrive_etag)."""
+        id:md5Checksum (_gdrive_etag, без нестабильного version)."""
         status, fdict, _ = self._resolve_file(token, timeout, filename)
         if status == "ok":
             return ("ok", _gdrive_etag(fdict),
@@ -606,14 +623,20 @@ class GoogleDriveProvider(CloudProvider):
 
     def get_meta(self, token: Optional[str],
                  timeout: float = REQUEST_TIMEOUT) -> Tuple[str, str, str]:
-        """Метаданные активного файла (шаг 4.2): сначала шифртекст
-        notes_data.enc — если он есть, возвращаются его метаданные;
-        нет связи/авторизации — состояние возвращается сразу; .enc нет —
-        проверяется обычный notes_data.json."""
-        state, etag, modified = self._meta_for(token, timeout,
-                                               E2E_REMOTE_FILENAME)
-        if state in ("ok", "no_net", "auth"):
-            return state, etag, modified
+        """Метаданные активного файла (фикс 29.12.2026): при включённом E2E
+        сначала шифртекст notes_data.enc (если его ещё нет — открытый
+        notes_data.json); при выключенном E2E опрашивается ТОЛЬКО
+        notes_data.json. Остаточный .enc в облаке больше не подменяет etag
+        активного файла — иначе upload_bytes выгружал бы .json, а get_meta
+        возвращал etag от .enc, и remote_state_for_put ложно объявлял
+        «etag не совпал» при каждой следующей правке."""
+        if is_e2e_enabled():
+            state, etag, modified = self._meta_for(token, timeout,
+                                                   E2E_REMOTE_FILENAME)
+            if state in ("ok", "no_net", "auth"):
+                return state, etag, modified
+            # E2E включён, но .enc ещё не выгружен — смотрим открытый файл
+            return self._meta_for(token, timeout, GDRIVE_REMOTE_FILENAME)
         return self._meta_for(token, timeout, GDRIVE_REMOTE_FILENAME)
 
     def _download_for(self, token: Optional[str], timeout: float, filename: str
@@ -646,13 +669,17 @@ class GoogleDriveProvider(CloudProvider):
     def download_bytes(self, token: Optional[str],
                        timeout: float = REQUEST_TIMEOUT
                        ) -> Tuple[str, Optional[bytes], str]:
-        """Скачивание активного файла (шаг 4.2): сначала шифртекст
-        notes_data.enc; нет связи/авторизации — состояние возвращается
-        сразу; .enc нет — скачивается обычный notes_data.json."""
-        state, raw, etag = self._download_for(token, timeout,
-                                              E2E_REMOTE_FILENAME)
-        if state in ("ok", "no_net", "auth"):
-            return state, raw, etag
+        """Скачивание активного файла (фикс 29.12.2026): то же правило
+        выбора имени, что у get_meta/upload_bytes — при включённом E2E
+        сначала шифртекст notes_data.enc (нет — открытый файл), при
+        выключенном E2E скачивается ТОЛЬКО notes_data.json; остаточный
+        .enc в облаке игнорируется."""
+        if is_e2e_enabled():
+            state, raw, etag = self._download_for(token, timeout,
+                                                  E2E_REMOTE_FILENAME)
+            if state in ("ok", "no_net", "auth"):
+                return state, raw, etag
+            return self._download_for(token, timeout, GDRIVE_REMOTE_FILENAME)
         return self._download_for(token, timeout, GDRIVE_REMOTE_FILENAME)
 
     def upload_bytes(self, token: Optional[str], payload: bytes,
@@ -692,7 +719,9 @@ class GoogleDriveProvider(CloudProvider):
             raise RemoteChanged(
                 "Google Drive: облачный файл изменён вне нашего ведения "
                 "(известный etag отсутствует)")
-        fields = "id,md5Checksum,modifiedTime,version"
+        # фикс 29.12.2026: тот же набор fields, что и в _find_file, —
+        # ответы create/update и list дают идентичные метаданные для etag
+        fields = "id,name,md5Checksum,modifiedTime"
         json_ct = "application/json; charset=utf-8"
         if status == "ok":
             # файл существует — точечная перезагрузка содержимого (media)
@@ -727,8 +756,21 @@ class GoogleDriveProvider(CloudProvider):
             return False, "auth"
         if st not in (200, 201):
             return False, f"HTTP {st} при выгрузке файла"
-        # новый etag — из метаданных ответа (тот же формат, что и у _find_file)
-        return True, (_gdrive_etag(meta) if isinstance(meta, dict) else "")
+        # новый etag — из метаданных ответа (тот же формат id:md5Checksum,
+        # что и у _gdrive_etag/_find_file/get_meta)
+        new_etag = _gdrive_etag(meta) if isinstance(meta, dict) else ""
+        if not new_etag:
+            # фикс 29.12.2026: ответ без полей метаданных (пустое тело или
+            # сервер их не вернул) — перечитываем файл тем же _find_file,
+            # из которого etag строит get_meta. Иначе do_upload записал бы
+            # пустой/старый etag, и следующий цикл upload -> get_meta ->
+            # remote_state_for_put видел бы другой etag и ложно объявлял
+            # конфликт «etag не совпал» при обычной правке.
+            status2, fdict2, _ = self._resolve_file(token, timeout,
+                                                    target_name)
+            if status2 == "ok":
+                new_etag = _gdrive_etag(fdict2)
+        return True, new_etag
 
     def _delete_name(self, token: Optional[str], timeout: float, filename: str
                      ) -> Tuple[bool, str]:
@@ -791,15 +833,19 @@ def get_active_provider(provider_id: Optional[str] = None) -> CloudProvider:
 
 
 def delete_cloud_file(provider_id: Optional[str] = None,
-                      token: Optional[str] = None) -> Tuple[bool, str]:
+                      token: Optional[str] = None,
+                      filename: Optional[str] = None) -> Tuple[bool, str]:
     """Удаление файла заметок в облаке (шаг 3.4a, публичная обёртка).
     Провайдер: provider_id или активный (get_active_provider); токен —
     переданный либо прочитанный из хранилища storage.read_token(provider_id).
+    filename (фикс 29.12.2026) — удалить только этот файл: открытый
+    notes_data.json при включении E2E или шифртекст notes_data.enc при
+    отключении E2E; filename=None — провайдер чистит оба имени.
     Возвращает (True, "") при успехе или если файла в облаке уже нет."""
     provider = get_active_provider(provider_id)
     if token is None:
         token = read_token(provider_id)
-    return provider.delete_remote(token)
+    return provider.delete_remote(token, filename=filename)
 
 
 def net_ok(provider: Optional[CloudProvider] = None) -> bool:

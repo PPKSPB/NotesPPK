@@ -269,7 +269,9 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             # ---- Системный трей (win_integration.py) ----
             "tray.open": "Открыть NotesPPK",
-            "tray.sync": "Синхронизировать с Яндекс.Диском",
+            # правка 29.12.2026: активный провайдер через {name} — пункт меню
+            # синхронизации не должен упоминать Яндекс Диск при Google Drive
+            "tray.sync": "Синхронизировать с {name}",
             "tray.exit": "Выход",
             # ---- Восстановление локализации (перенос из LauncherPPK) ----
             "loc.error.title": "Проблема с локализацией",
@@ -304,7 +306,9 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "dlg.about.site": "Сайт: {site}",
             "dlg.about.license": "Лицензия: {license}",
             # ---- Сводка обновления (ask_summary) ----
-            "dlg.summary.title": "Обновление с Яндекс Диска",
+            # правка 29.12.2026: во всех диалогах сверки/конфликтов имя
+            # провайдера передаётся через {name} (активное облако)
+            "dlg.summary.title": "Обновление с {name}",
             "dlg.summary.header": (
                 "Обновление затронет {n_all} заметок, из них конфликтуют: "
                 "{n_conf}."
@@ -315,75 +319,75 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             "dlg.summary.footer": "\nНеконфликтные заметки обновятся сразу.",
             "dlg.summary.hint": (
-                "Оставить локальные — ваши версии перезапишут Яндекс Диск.\n"
+                "Оставить локальные — ваши версии перезапишут {name}.\n"
                 "Отложить (решить позже) — сейчас ничего не менять; решить\n"
                 "позже (Опции → Синхронизация → Синхронизировать сейчас)."
             ),
             "dlg.summary.btn.each": "Посмотреть конфликты по одному",
-            "dlg.summary.btn.local": "Оставить локальные (перезаписать ЯДиск)",
+            "dlg.summary.btn.local": "Оставить локальные (перезаписать {name})",
             # ---- Конфликт версий одной заметки (ask_conflict) ----
             "dlg.conflict.title": "Конфликт версий",
             "dlg.conflict.text": (
-                "Заметка «{title}» изменена и на Яндекс Диске, и локально."
+                "Заметка «{title}» изменена и на {name}, и локально."
             ),
             "dlg.conflict.dates": (
-                "   на Яндекс Диске:  изменена {remote}\n"
+                "   на {name}:  изменена {remote}\n"
                 "   локально:   изменена {local} (ваши правки)"
             ),
             "dlg.conflict.question": "Какую версию оставить?",
-            "dlg.conflict.btn.remote": "Взять версию с Яндекс Диска",
-            "dlg.conflict.btn.local": "Оставить вашу (перезаписать ЯДиск)",
+            "dlg.conflict.btn.remote": "Взять версию с {name}",
+            "dlg.conflict.btn.local": "Оставить вашу (перезаписать {name})",
             "dlg.conflict.hint1": (
-                "Взять с Яндекс Диска — локальный текст заменится; ваша правка "
+                "Взять с {name} — локальный текст заменится; ваша правка "
                 "не пропадёт: сохранится в резервных копиях."
             ),
             "dlg.conflict.hint2": (
-                "Оставить вашу (перезаписать ЯДиск) — версия на ЯДиске будет "
-                "заменена вашей и уйдёт выгрузкой на Яндекс Диск."
+                "Оставить вашу (перезаписать {name}) — версия на {name} будет "
+                "заменена вашей и уйдёт выгрузкой в {name}."
             ),
             # ---- Конфликт «удаление/правка» (ask_delete_conflict) ----
             "dlg.dconflict.title": "Конфликт: заметка и удаление",
             "dlg.dconflict.text_here": (
-                "Заметка «{title}» удалена здесь, но на Яндекс Диске она "
+                "Заметка «{title}» удалена здесь, но на {name} она "
                 "изменена."
             ),
             "dlg.dconflict.text_there": (
-                "Заметка «{title}» удалена на Яндекс Диске, но здесь она "
+                "Заметка «{title}» удалена на {name}, но здесь она "
                 "изменена."
             ),
             "dlg.dconflict.btn.restore": "Вернуть заметку",
             "dlg.dconflict.btn.keep": "Оставить здесь",
             "dlg.dconflict.hint1_restore": (
-                "Вернуть — заметка останется со своей версией с Яндекс Диска."
+                "Вернуть — заметка останется со своей версией с {name}."
             ),
             "dlg.dconflict.hint2_restore": (
-                "Удалить — заметка будет удалена и здесь; правка с ЯДиска не "
+                "Удалить — заметка будет удалена и здесь; правка с {name} не "
                 "сохранится."
             ),
             "dlg.dconflict.hint1_keep": (
-                "Оставить — ваша версия останется и будет выгружена на "
-                "Яндекс Диск."
+                "Оставить — ваша версия останется и будет выгружена в "
+                "{name}."
             ),
             "dlg.dconflict.hint2_keep": (
                 "Удалить — заметка исчезнет и с этого компьютера (как на "
-                "ЯДиске)."
+                "{name})."
             ),
             "dlg.defer.hint": (
                 "Отложить (решить позже) — сейчас ничего не менять; вопрос "
                 "повторится при следующей проверке синхронизации."
             ),
-            # ---- Первая сверка с Яндекс Диском (ask_no_baseline) ----
-            "dlg.no_baseline.title": "Первая сверка с Яндекс Диском",
+            # ---- Первая сверка с облаком (ask_no_baseline) ----
+            "dlg.no_baseline.title": "Первая сверка с {name}",
             "dlg.no_baseline.text": (
-                "На Яндекс Диске уже есть заметки, а локальная база ещё ни "
+                "На {name} уже есть заметки, а локальная база ещё ни "
                 "разу не сверялась с ним.\n\nКакую версию оставить?"
             ),
             "dlg.no_baseline.hint1": (
-                "Скачать с Яндекс Диска — локальная база будет заменена "
+                "Скачать с {name} — локальная база будет заменена "
                 "облачной (текущая сохранится в .bak)."
             ),
             "dlg.no_baseline.hint2": (
-                "Отправить локальные — облачная база на Яндекс Диске будет "
+                "Отправить локальные — облачная база на {name} будет "
                 "перезаписана вашей локальной."
             ),
             "dlg.no_baseline.hint3": (
@@ -391,13 +395,15 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "данных (повторить: Опции → Синхронизация)."
             ),
             "dlg.no_baseline.btn.download": (
-                "Скачать с Яндекс Диска (заменить локальные)"
+                "Скачать с {name} (заменить локальные)"
             ),
             "dlg.no_baseline.btn.upload": (
-                "Отправить локальные (перезаписать ЯДиск)"
+                "Отправить локальные (перезаписать {name})"
             ),
             "dlg.no_baseline.btn.defer": "Отложить (не менять данные)",
             # ---- Подключение Яндекс Диска (connect_dialog) ----
+            # (слова «Яндекс Диск» здесь оставлены намеренно: диалог
+            #  относится непосредственно к провайдеру Яндекс Диска)
             "dlg.connect.title": "Подключение Яндекс Диска",
             "dlg.connect.instructions": (
                 "Шаг 1. Нажмите кнопку ниже, авторизуйтесь на Полигоне "
@@ -415,33 +421,39 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "dlg.connect.error_title": "Ошибка",
             "dlg.connect.save_error": "Не удалось сохранить токен:\n{error}",
             # ---- Мастер первого запуска (first_run_wizard) ----
+            # правка 29.12.2026: мастер показывает оба провайдера, поэтому
+            # текст нейтральный («в облаке»), без упоминания Яндекс Диска
             "dlg.first_run.title": "Добро пожаловать в NotesPPK",
             "dlg.first_run.msg": (
                 "Добро пожаловать в NotesPPK!\n\n"
                 "Заметки хранятся локально на вашем компьютере и "
-                "автоматически синхронизируются с Яндекс Диском (папка "
-                "/NotesPPK)."
+                "автоматически синхронизируются с выбранным облаком "
+                "(папка /NotesPPK)."
             ),
             "dlg.first_run.bullet1": (
                 "• Если у вас уже есть заметки в облаке, подключите аккаунт — "
                 "они загрузятся автоматически."
             ),
             "dlg.first_run.bullet2": (
-                "• Если вы запускаете программу впервые, подключение Яндекс "
-                "Диска создаст базу и разблокирует редактирование."
+                "• Если вы запускаете программу впервые, подключение к облаку "
+                "создаст базу и разблокирует редактирование."
             ),
-            "dlg.first_run.btn.connect": "Подключить Яндекс Диск…",
+            # правка 29.12.2026: подпись нейтральна — провайдер выбирается
+            # радиокнопками выше (cloud.yandex / cloud.gdrive)
+            "dlg.first_run.btn.connect": "Подключить…",
             # ---- Автозапуск Windows (win_integration.py) ----
             "win.autostart.reg_error": (
                 "Не удалось открыть ветку реестра: {error}"
             ),
             "win.autostart.write_error": "Ошибка записи в реестр: {error}",
             # ==== Шаг 1Б, порция 2: главное окно (note_app_v58.py) ====
-            # ---- Подменю «Синхронизация» ----
-            "menu.sync.connect": "Подключить Яндекс Диск…",
+            # ---- Меню «Синхронизация» (правка 29.12.2026: активное облако
+            #      через {name}; «Яндекс Диск» остаётся только в пунктах
+            #      подключения/переключения/отключения конкретного провайдера) ----
+            "menu.sync.connect": "Подключить {name}…",
             "menu.sync.now": "Синхронизировать сейчас",
-            "menu.sync.pull": "Обновить с Яндекс Диска",
-            "menu.sync.disconnect": "Отключить Яндекс Диск",
+            "menu.sync.pull": "Обновить с {name}",
+            "menu.sync.disconnect": "Отключить {name}",
             # ---- Подменю «Сортировка» ----
             "menu.sort.alpha": "По алфавиту",
             "menu.sort.mtime": "По дате изменения",
@@ -487,32 +499,32 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "✔ Синхронизировано (первая выгрузка выполнена)"
             ),
             "banner.synced_pull": (
-                "Синхронизировано (заметки обновлены с Яндекс Диска)"
+                "Синхронизировано (заметки обновлены из облака {name})"
             ),
             "banner.syncing": "Синхронизирую…",
             "banner.pending": "Ожидаю синхронизацию",
-            "banner.checking": "Сверяю с Яндекс Диском…",
-            "banner.uploading": "Выгружаю на Яндекс Диск…",
-            "banner.downloading": "Скачиваю с Яндекс Диска…",
-            "banner.download_notes": "Скачиваю заметки с Яндекс Диска…",
+            "banner.checking": "Сверяю с {name}…",
+            "banner.uploading": "Выгружаю на {name}…",
+            "banner.downloading": "Скачиваю с {name}…",
+            "banner.download_notes": "Скачиваю заметки с {name}…",
             "banner.download_empty_local": (
                 "Локальные заметки отсутствуют — загружаю базу "
-                "с Яндекс Диска…"
+                "из облака {name}…"
             ),
             "banner.merge_wait": "Идёт слияние — ожидаю решения",
             "banner.merge_dialog": "Идёт слияние — выгрузка после решения",
             "banner.merge_conflict": "Обе версии изменены — объединяю заметки…",
-            "banner.no_new": "На Яндекс Диске нет новых заметок",
+            "banner.no_new": "В облаке {name} нет новых заметок",
             "banner.no_token": (
-                "Яндекс Диск не подключён — редактирование заблокировано "
-                "(Опции → Синхронизация → Подключить Яндекс Диск…)"
+                "{name} не подключён — редактирование заблокировано "
+                "(Опции → Синхронизация → Подключить {name}…)"
             ),
             "banner.no_token_push": (
-                "Яндекс Диск не подключён — выгружать некуда "
+                "{name} не подключён — выгружать некуда "
                 "(Опции → Синхронизация)"
             ),
             "banner.no_token_pull": (
-                "Яндекс Диск не подключён — обновлять не с чего"
+                "{name} не подключён — обновлять не с чего"
             ),
             "banner.sync_running": "Синхронизация уже идёт — подожду…",
             "banner.conflict_deferred": (
@@ -524,7 +536,7 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "в Опции → Синхронизация → Синхронизировать сейчас"
             ),
             "banner.token_invalid": (
-                "Токен недействителен — подключите Яндекс Диск заново"
+                "Токен недействителен — подключите {name} заново"
             ),
             "banner.offline_blocked": (
                 "Офлайн — редактирование заблокировано ({reason})"
@@ -534,7 +546,7 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "связь проверяется автоматически"
             ),
             "banner.push_fail": (
-                "Нет связи с Яндекс Диском — правки сохранены локально, "
+                "Нет связи с {name} — правки сохранены локально, "
                 "повторю автоматически ({reason})"
             ),
             "banner.local_save_failed_push": (
@@ -544,23 +556,23 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "Не удалось сохранить локально — обновление отменено"
             ),
             "banner.remote_changed": (
-                "На ЯДиске есть чужие правки — не затираю их; конфликт "
-                "разрешится при следующем запуске"
+                "В облаке {name} есть чужие правки — не затираю их; "
+                "конфликт разрешится при следующем запуске"
             ),
             "banner.exit_upload_fail": (
                 "Не удалось выгрузить — заметки сохранены локально и "
                 "досинхронизируются при следующем запуске"
             ),
             "banner.update_downloaded": (
-                "Обновлено с Яндекс Диска: скачано {changed}, удалено "
+                "Обновлено из облака {name}: скачано {changed}, удалено "
                 "{deleted}; ожидаю выгрузку"
             ),
             "banner.update_local_kept": (
-                "Обновлено с Яндекс Диска: локальные версии сохранены; "
+                "Обновлено из облака {name}: локальные версии сохранены; "
                 "ожидаю выгрузку"
             ),
             "banner.update_local_saved": (
-                "Обновлено с Яндекс Диска: локальные версии сохранены"
+                "Обновлено из облака {name}: локальные версии сохранены"
             ),
             # ---- Диалоги из note_app_v58.py (разделы, заметки, диск) ----
             "msg.save.title": "Ошибка сохранения",
@@ -623,15 +635,17 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "msg.autostart.fallback": (
                 "Не удалось записать автозапуск в реестр."
             ),
-            "msg.disk.title": "Яндекс Диск",
+            # правка 29.12.2026: заголовок диалога ошибки токена — активное
+            # облако через {name} (msg.disk.* используется при любом провайдере)
+            "msg.disk.title": "{name}",
             "msg.disk.token_expired.msg": (
                 "Токен не принят сервером (истёк или отозван).\n"
                 "Ввести новый токен сейчас?"
             ),
             "msg.disk.token_ok": "Ввести",
-            "msg.disconnect.title": "Отключение Яндекс Диска",
+            "msg.disconnect.title": "Отключение {name}",
             "msg.disconnect.msg": (
-                "Отключить Яндекс Диск? Заметки останутся локально, но "
+                "Отключить {name}? Заметки останутся локально, но "
                 "редактирование будет заблокировано до повторного "
                 "подключения."
             ),
@@ -659,18 +673,21 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             "cloud.connect_item": "Подключить {name}…",
             "cloud.reconnect_item": "Переподключить {name}…",
-            # ---- Очистка прежнего облака (шаг 3.4b) ----
+            # ---- Очистка прежнего облака (шаг 3.4b; правка 29.12.2026:
+            #      спокойная формулировка вместо «Удалить файл заметок…») ----
             "cloud.cleanup_title": "Очистка прежнего облака",
             "cloud.cleanup_after_switch_msg": (
-                "Новое облако подключено. Удалить файл заметок и данные "
-                "входа из прежнего облака ({name})?"
+                "Новое облако подключено.\n\n"
+                "Прежнее облако ({name}) — очистить его копию заметок "
+                "и данные входа?\n\n"
+                "Если оставить, копия и вход сохранятся без изменений."
             ),
             "cloud.disconnect_msg": (
                 "Отключить синхронизацию с {name}?\n\n"
                 "Удалить также файл заметок из облака?"
             ),
             "cloud.btn_keep": "Оставить копию",
-            "cloud.btn_delete_remote": "Удалить из облака",
+            "cloud.btn_delete_remote": "Очистить старое",
             "cloud.cleanup_err": (
                 "Локальный вход очищен, но удалить файл из {name} не удалось: {err}"
             ),
@@ -773,7 +790,8 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             # ---- System tray (win_integration.py) ----
             "tray.open": "Open NotesPPK",
-            "tray.sync": "Sync with Yandex.Disk",
+            # fixed 29.12.2026: active provider via {name}
+            "tray.sync": "Sync with {name}",
             "tray.exit": "Exit",
             # ---- Localization recovery (ported from LauncherPPK) ----
             "loc.error.title": "Localization problem",
@@ -808,7 +826,9 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "dlg.about.site": "Website: {site}",
             "dlg.about.license": "License: {license}",
             # ---- Sync update summary (ask_summary) ----
-            "dlg.summary.title": "Update from Yandex.Disk",
+            # fixed 29.12.2026: provider name passed via {name} in all
+            # comparison/conflict dialogs
+            "dlg.summary.title": "Update from {name}",
             "dlg.summary.header": (
                 "The update will affect {n_all} notes, of which {n_conf} "
                 "have conflicts."
@@ -819,77 +839,77 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             "dlg.summary.footer": "\nNon-conflicting notes update right away.",
             "dlg.summary.hint": (
-                "Keep local — your versions will overwrite Yandex.Disk.\n"
+                "Keep local — your versions will overwrite {name}.\n"
                 "Defer (decide later) — change nothing now; decide later\n"
                 "(Options → Sync → Sync now)."
             ),
             "dlg.summary.btn.each": "Review conflicts one by one",
-            "dlg.summary.btn.local": "Keep local (overwrite Yandex.Disk)",
+            "dlg.summary.btn.local": "Keep local (overwrite {name})",
             # ---- Version conflict of one note (ask_conflict) ----
             "dlg.conflict.title": "Version conflict",
             "dlg.conflict.text": (
-                "The note \"{title}\" was changed both on Yandex.Disk and "
+                "The note \"{title}\" was changed both on {name} and "
                 "locally."
             ),
             "dlg.conflict.dates": (
-                "   on Yandex.Disk:  changed {remote}\n"
+                "   on {name}:  changed {remote}\n"
                 "   locally:   changed {local} (your edits)"
             ),
             "dlg.conflict.question": "Which version should be kept?",
-            "dlg.conflict.btn.remote": "Take the version from Yandex.Disk",
-            "dlg.conflict.btn.local": "Keep yours (overwrite Yandex.Disk)",
+            "dlg.conflict.btn.remote": "Take the version from {name}",
+            "dlg.conflict.btn.local": "Keep yours (overwrite {name})",
             "dlg.conflict.hint1": (
-                "Take from Yandex.Disk — the local text will be replaced; "
+                "Take from {name} — the local text will be replaced; "
                 "your edit will not be lost: it is kept in backups."
             ),
             "dlg.conflict.hint2": (
-                "Keep yours (overwrite Yandex.Disk) — the version on "
-                "Yandex.Disk will be replaced by yours and uploaded on the "
+                "Keep yours (overwrite {name}) — the version on "
+                "{name} will be replaced by yours and uploaded on the "
                 "next sync."
             ),
             # ---- "Delete/edit" conflict (ask_delete_conflict) ----
             "dlg.dconflict.title": "Conflict: note and deletion",
             "dlg.dconflict.text_here": (
                 "The note \"{title}\" was deleted here, but it was changed "
-                "on Yandex.Disk."
+                "on {name}."
             ),
             "dlg.dconflict.text_there": (
-                "The note \"{title}\" was deleted on Yandex.Disk, but it "
+                "The note \"{title}\" was deleted on {name}, but it "
                 "was changed here."
             ),
             "dlg.dconflict.btn.restore": "Restore the note",
             "dlg.dconflict.btn.keep": "Keep here",
             "dlg.dconflict.hint1_restore": (
-                "Restore — the note will keep its version from Yandex.Disk."
+                "Restore — the note will keep its version from {name}."
             ),
             "dlg.dconflict.hint2_restore": (
-                "Delete — the note will also be deleted here; the Yandex.Disk "
+                "Delete — the note will also be deleted here; the {name} "
                 "edit will not be saved."
             ),
             "dlg.dconflict.hint1_keep": (
                 "Keep — your version will remain and be uploaded to "
-                "Yandex.Disk."
+                "{name}."
             ),
             "dlg.dconflict.hint2_keep": (
                 "Delete — the note will disappear from this computer too "
-                "(as on Yandex.Disk)."
+                "(as on {name})."
             ),
             "dlg.defer.hint": (
                 "Defer (decide later) — change nothing now; the question will "
                 "appear again at the next sync check."
             ),
-            # ---- First comparison with Yandex.Disk (ask_no_baseline) ----
-            "dlg.no_baseline.title": "First comparison with Yandex.Disk",
+            # ---- First comparison with the cloud (ask_no_baseline) ----
+            "dlg.no_baseline.title": "First comparison with {name}",
             "dlg.no_baseline.text": (
-                "Yandex.Disk already has notes, but the local database has "
+                "{name} already has notes, but the local database has "
                 "never been compared with it.\n\nWhich version should be kept?"
             ),
             "dlg.no_baseline.hint1": (
-                "Download from Yandex.Disk — the local database will be "
+                "Download from {name} — the local database will be "
                 "replaced by the cloud one (the current one is saved to .bak)."
             ),
             "dlg.no_baseline.hint2": (
-                "Send local — the cloud database on Yandex.Disk will be "
+                "Send local — the cloud database on {name} will be "
                 "overwritten by your local one."
             ),
             "dlg.no_baseline.hint3": (
@@ -897,13 +917,15 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "(retry: Options → Sync)."
             ),
             "dlg.no_baseline.btn.download": (
-                "Download from Yandex.Disk (replace local)"
+                "Download from {name} (replace local)"
             ),
             "dlg.no_baseline.btn.upload": (
-                "Send local (overwrite Yandex.Disk)"
+                "Send local (overwrite {name})"
             ),
             "dlg.no_baseline.btn.defer": "Defer (don't change data)",
             # ---- Yandex.Disk connection (connect_dialog) ----
+            # (the words "Yandex.Disk" stay here on purpose: this dialog
+            #  belongs to the Yandex Disk provider itself)
             "dlg.connect.title": "Connect Yandex.Disk",
             "dlg.connect.instructions": (
                 "Step 1. Click the button below, sign in at the Yandex.Disk "
@@ -921,30 +943,34 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "dlg.connect.error_title": "Error",
             "dlg.connect.save_error": "Failed to save the token:\n{error}",
             # ---- First-run wizard (first_run_wizard) ----
+            # fixed 29.12.2026: neutral wording — the wizard offers both
+            # providers, no Yandex.Disk hardcode
             "dlg.first_run.title": "Welcome to NotesPPK",
             "dlg.first_run.msg": (
                 "Welcome to NotesPPK!\n\n"
                 "Notes are stored locally on your computer and automatically "
-                "synced with Yandex.Disk (the /NotesPPK folder)."
+                "synced with your chosen cloud (the /NotesPPK folder)."
             ),
             "dlg.first_run.bullet1": (
                 "• If you already have notes in the cloud, connect your "
                 "account — they will be downloaded automatically."
             ),
             "dlg.first_run.bullet2": (
-                "• If you run the program for the first time, connecting "
-                "Yandex.Disk will create the database and unlock editing."
+                "• If you run the program for the first time, connecting to "
+                "the cloud will create the database and unlock editing."
             ),
-            "dlg.first_run.btn.connect": "Connect Yandex.Disk…",
+            "dlg.first_run.btn.connect": "Connect…",
             # ---- Windows autostart (win_integration.py) ----
             "win.autostart.reg_error": "Failed to open the registry key: {error}",
             "win.autostart.write_error": "Registry write error: {error}",
             # ==== Step 1B, portion 2: main window (note_app_v58.py) ====
             # ---- "Sync" submenu ----
-            "menu.sync.connect": "Connect Yandex.Disk…",
+            # fixed 29.12.2026: active cloud via {name}; "Yandex Disk" stays
+            # only in connect/switch/disconnect items for a concrete provider
+            "menu.sync.connect": "Connect {name}…",
             "menu.sync.now": "Sync now",
-            "menu.sync.pull": "Refresh from Yandex.Disk",
-            "menu.sync.disconnect": "Disconnect Yandex.Disk",
+            "menu.sync.pull": "Refresh from {name}",
+            "menu.sync.disconnect": "Disconnect {name}",
             # ---- "Sort" submenu ----
             "menu.sort.alpha": "By name",
             "menu.sort.mtime": "By modified date",
@@ -987,31 +1013,31 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "banner.synced": "Synced",
             "banner.synced_ok": "✔ Synced",
             "banner.synced_first": "✔ Synced (first upload completed)",
-            "banner.synced_pull": "Synced (notes updated from Yandex.Disk)",
+            "banner.synced_pull": "Synced (notes updated from cloud {name})",
             "banner.syncing": "Syncing…",
             "banner.pending": "Waiting for sync",
-            "banner.checking": "Comparing with Yandex.Disk…",
-            "banner.uploading": "Uploading to Yandex.Disk…",
-            "banner.downloading": "Downloading from Yandex.Disk…",
-            "banner.download_notes": "Downloading notes from Yandex.Disk…",
+            "banner.checking": "Comparing with {name}…",
+            "banner.uploading": "Uploading to {name}…",
+            "banner.downloading": "Downloading from {name}…",
+            "banner.download_notes": "Downloading notes from {name}…",
             "banner.download_empty_local": (
                 "Local notes are missing — loading the database from "
-                "Yandex.Disk…"
+                "cloud {name}…"
             ),
             "banner.merge_wait": "Merge in progress — waiting for a decision",
             "banner.merge_dialog": "Merge in progress — upload after the decision",
             "banner.merge_conflict": "Both versions changed — merging notes…",
-            "banner.no_new": "No new notes on Yandex.Disk",
+            "banner.no_new": "No new notes in cloud {name}",
             "banner.no_token": (
-                "Yandex.Disk is not connected — editing is blocked "
-                "(Options → Sync → Connect Yandex.Disk…)"
+                "{name} is not connected — editing is blocked "
+                "(Options → Sync → Connect {name}…)"
             ),
             "banner.no_token_push": (
-                "Yandex.Disk is not connected — nothing to upload to "
+                "{name} is not connected — nothing to upload to "
                 "(Options → Sync)"
             ),
             "banner.no_token_pull": (
-                "Yandex.Disk is not connected — nothing to refresh from"
+                "{name} is not connected — nothing to refresh from"
             ),
             "banner.sync_running": "Sync already running — please wait…",
             "banner.conflict_deferred": (
@@ -1023,7 +1049,7 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "Options → Sync → Sync now"
             ),
             "banner.token_invalid": (
-                "Token is invalid — reconnect Yandex.Disk"
+                "Token is invalid — reconnect {name}"
             ),
             "banner.offline_blocked": (
                 "Offline — editing is blocked ({reason})"
@@ -1033,7 +1059,7 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "rechecked automatically"
             ),
             "banner.push_fail": (
-                "No connection to Yandex.Disk — edits are saved locally, I "
+                "No connection to {name} — edits are saved locally, I "
                 "will retry automatically ({reason})"
             ),
             "banner.local_save_failed_push": (
@@ -1043,7 +1069,7 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "Failed to save locally — update canceled"
             ),
             "banner.remote_changed": (
-                "Yandex.Disk has other people's edits — not overwriting "
+                "Cloud {name} has other people's edits — not overwriting "
                 "them; the conflict will be resolved on the next launch"
             ),
             "banner.exit_upload_fail": (
@@ -1051,15 +1077,15 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
                 "the next launch"
             ),
             "banner.update_downloaded": (
-                "Updated from Yandex.Disk: downloaded {changed}, deleted "
+                "Updated from cloud {name}: downloaded {changed}, deleted "
                 "{deleted}; waiting for upload"
             ),
             "banner.update_local_kept": (
-                "Updated from Yandex.Disk: local versions kept; waiting "
+                "Updated from cloud {name}: local versions kept; waiting "
                 "for upload"
             ),
             "banner.update_local_saved": (
-                "Updated from Yandex.Disk: local versions kept"
+                "Updated from cloud {name}: local versions kept"
             ),
             # ---- Dialogs from note_app_v58.py (sections, notes, disk) ----
             "msg.save.title": "Save error",
@@ -1120,15 +1146,17 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             "msg.autostart.fallback": (
                 "Failed to write autostart to the registry."
             ),
-            "msg.disk.title": "Yandex.Disk",
+            # fixed 29.12.2026: token-error dialog title — active cloud via
+            # {name} (msg.disk.* is used for any provider)
+            "msg.disk.title": "{name}",
             "msg.disk.token_expired.msg": (
                 "The token was rejected by the server (expired or "
                 "revoked).\nEnter a new token now?"
             ),
             "msg.disk.token_ok": "Enter",
-            "msg.disconnect.title": "Disconnect Yandex.Disk",
+            "msg.disconnect.title": "Disconnect {name}",
             "msg.disconnect.msg": (
-                "Disconnect Yandex.Disk? Notes will remain local, but "
+                "Disconnect {name}? Notes will remain local, but "
                 "editing will be blocked until you reconnect."
             ),
             "msg.disconnect.ok": "Disconnect",
@@ -1155,18 +1183,21 @@ BUILTIN_LOCALIZATIONS: Dict[str, Dict[str, Any]] = {
             ),
             "cloud.connect_item": "Connect {name}…",
             "cloud.reconnect_item": "Reconnect {name}…",
-            # ---- Previous cloud cleanup (step 3.4b) ----
+            # ---- Previous cloud cleanup (step 3.4b; fixed 29.12.2026:
+            #      friendly wording instead of "Delete notes file...") ----
             "cloud.cleanup_title": "Previous Cloud Cleanup",
             "cloud.cleanup_after_switch_msg": (
-                "New cloud connected. Delete notes file and login data "
-                "from the previous cloud ({name})?"
+                "New cloud connected.\n\n"
+                "The previous cloud ({name}) — clear its notes copy and "
+                "login data?\n\n"
+                "If you keep it, the copy and login stay unchanged."
             ),
             "cloud.disconnect_msg": (
                 "Disconnect sync from {name}?\n\n"
                 "Also delete the notes file from the cloud?"
             ),
             "cloud.btn_keep": "Keep Copy",
-            "cloud.btn_delete_remote": "Delete from Cloud",
+            "cloud.btn_delete_remote": "Clear Old",
             "cloud.cleanup_err": (
                 "Local login cleared, but failed to delete file from {name}: {err}"
             ),

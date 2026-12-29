@@ -13,7 +13,10 @@
     switch_cloud_provider;
   • sync.py — plan_merge/_merge_apply (авто-слияние, конфликты правок,
     удаления), run_start_sync (первый запуск и baseline_choice),
-    run_push (конфликт ETag, RemoteChanged, pushfail).
+    run_push (конфликт ETag, RemoteChanged, pushfail),
+    delete_cloud_file(filename=...) и цикл ETag GoogleDriveProvider
+    upload_bytes -> get_meta -> remote_state_for_put (открытый режим
+    и E2E, регрессия живого теста NPPK1).
 
 Изоляция (AGENTS.md, раздел 5): в setUp каждого теста DATA_DIR/BASE_DIR и
 все производные пути подменяются на tempfile.TemporaryDirectory во всех
@@ -27,6 +30,8 @@
 """
 
 import contextlib
+import hashlib
+import json
 import os
 import socket
 import sys
@@ -51,6 +56,15 @@ import gdrive_oauth    # noqa: E402
 
 REPORT_DIR = os.path.join(APP_DIR, "Test_Results")
 REPORT_PATH = os.path.join(REPORT_DIR, "core_report.md")
+
+# Настоящие методы GoogleDriveProvider, захваченные при импорте — до того,
+# как IsolatedTestCase.setUp заблокирует их заглушкой _deny_network.
+# Регрессионные тесты ETag восстанавливают их на экземпляре провайдера.
+_REAL_GDRIVE_METHODS = {
+    meth: getattr(sync.GoogleDriveProvider, meth)
+    for meth in ("net_ok", "get_meta", "download_bytes",
+                 "upload_bytes", "delete_remote")
+}
 
 # Состояние отчёта (наполняется прогоном, записывается в core_report.md)
 CORE_REPORT = {
@@ -721,6 +735,346 @@ class TestSyncMerge(IsolatedTestCase):
         event = sync.run_push("token", data, provider=provider_net)
         self.assertEqual(event[0], "pushfail")
         self.assertEqual(provider_net.upload_calls, [])
+# ======================================================================
+#  6. Регрессия живого теста NPPK1: delete_cloud_file(filename=...)
+#     и ETag GoogleDriveProvider (включая режим E2E)
+# ======================================================================
+
+class TestDeleteCloudFileRegression(IsolatedTestCase):
+    """Фикс 29.12.2026 (баг 1): sync.delete_cloud_file должна принимать
+    именованный параметр filename — вызовы note_app_v60.py
+    delete_cloud_file(filename=plain_name) / (filename=E2E_REMOTE_FILENAME)
+    при включении/отключении E2E раньше падали с TypeError."""
+
+    def test_delete_cloud_file_with_filename_no_type_error(self):
+        calls = []
+
+        class _FakeProvider:
+            provider_id = config.PROVIDER_GDRIVE
+
+            def delete_remote(self, token, timeout=config.REQUEST_TIMEOUT,
+                              filename=None):
+                calls.append((token, filename))
+                return True, ""
+
+        fake = _FakeProvider()
+        with mock.patch.object(sync, "get_active_provider",
+                               return_value=fake), \
+                mock.patch.object(sync, "read_token", return_value="tok"):
+            # ровно тот вызов, что падал с TypeError (включение E2E:
+            # зачищаем открытый notes_data.json из облака)
+            ok, err = sync.delete_cloud_file(config.PROVIDER_GDRIVE,
+                                             filename="notes_data.json")
+            self.assertEqual((ok, err), (True, ""))
+            self.assertEqual(calls[-1], ("tok", "notes_data.json"),
+                             "filename не передан в provider.delete_remote")
+            # отключение E2E: удаляем только шифртекст
+            ok, err = sync.delete_cloud_file(
+                filename=config.E2E_REMOTE_FILENAME)
+            self.assertEqual((ok, err), (True, ""))
+            self.assertEqual(calls[-1], ("tok", config.E2E_REMOTE_FILENAME))
+            # filename=None — полная очистка (оба имени), обратная
+            # совместимость прежнего контракта сохранена
+            ok, err = sync.delete_cloud_file()
+            self.assertEqual((ok, err), (True, ""))
+            self.assertEqual(calls[-1], ("tok", None))
+
+
+class TestGoogleDriveEtagRegression(IsolatedTestCase):
+    """Фикс 29.12.2026 (баг 2): цикл upload_bytes -> get_meta ->
+    remote_state_for_put у GoogleDriveProvider обязан возвращать идентичный
+    ETag (формат id:md5Checksum, без нестабильного version) и не давать
+    ложного конфликта «etag не совпал» при последующей правке — в открытом
+    режиме и при включённом E2E (notes_data.enc против остаточного
+    notes_data.json). Сюда же — регрессии живого теста: INTERNAL-изменение
+    version не должно менять etag (баг 1), а смена режима E2E обязана
+    сбрасывать устаревший etag (баг 2)."""
+
+    def _make_provider(self, files):
+        """Мини-имитация Google Drive appDataFolder без сети.
+
+        files: словарь name -> {"id", "md5", "version", "modified", "content"};
+        имитация мутируется выгрузками (md5/version как у настоящего ответа
+        Drive API files.create / files.update). Методы провайдера
+        восстанавливаются на экземпляре (setUp блокирует их на классе)."""
+        provider = sync.GoogleDriveProvider()
+        for meth, func in _REAL_GDRIVE_METHODS.items():
+            self._stack.enter_context(
+                mock.patch.object(provider, meth, func.__get__(provider)))
+        self._stack.enter_context(
+            mock.patch.object(sync, "get_valid_access_token",
+                              return_value="fake-access-token"))
+
+        def find_file(access_token, timeout, filename=None):
+            name = filename or config.GDRIVE_REMOTE_FILENAME
+            f = files.get(name)
+            if f is None:
+                return "missing", None
+            return "ok", {"id": f["id"], "name": name,
+                          "md5Checksum": f["md5"], "version": f["version"],
+                          "modifiedTime": f["modified"]}
+
+        def meta_of(f):
+            return {"id": f["id"], "md5Checksum": f["md5"],
+                    "version": f["version"], "modifiedTime": f["modified"]}
+
+        def request(method, url, access_token, data=None,
+                    content_type=None, timeout=config.REQUEST_TIMEOUT,
+                    want_json=True):
+            if "?alt=media" in url:      # скачивание содержимого
+                fid = url.split("/files/")[1].split("?")[0]
+                for f in files.values():
+                    if f["id"] == fid:
+                        return 200, f["content"]
+                return 404, None
+            if method == "PATCH":        # files.update (media-перезапись)
+                fid = url.split("/files/")[1].split("?")[0]
+                for f in files.values():
+                    if f["id"] == fid:
+                        f["md5"] = hashlib.md5(data).hexdigest()
+                        f["version"] += 1
+                        f["modified"] = "2026-01-%02dT00:00:00Z" % f["version"]
+                        return 200, meta_of(f)
+                return 404, None
+            if method == "POST":         # files.create (multipart/related)
+                sep = b"\r\n\r\n"
+                i1 = data.index(sep) + len(sep)
+                i2 = data.index(b"\r\n--", i1)
+                meta = json.loads(data[i1:i2].decode("utf-8"))
+                j1 = data.index(sep, i2) + len(sep)
+                j2 = data.index(b"\r\n--", j1)
+                content = data[j1:j2]
+                name = meta.get("name", config.GDRIVE_REMOTE_FILENAME)
+                files[name] = {"id": "id-" + str(len(files) + 1),
+                               "md5": hashlib.md5(content).hexdigest(),
+                               "version": 1,
+                               "modified": "2026-01-01T00:00:00Z",
+                               "content": content}
+                return 200, meta_of(files[name])
+            return 400, None
+
+        self._stack.enter_context(
+            mock.patch.object(provider, "_find_file", side_effect=find_file))
+        self._stack.enter_context(
+            mock.patch.object(provider, "_request", side_effect=request))
+        return provider
+
+    def test_open_mode_upload_get_meta_loop_same_etag(self):
+        """Открытый режим: первая выгрузка, get_meta и «второй GET»
+        возвращают один и тот же etag; вторая правка не даёт ложного
+        RemoteChanged («etag не совпал»)."""
+        files = {}
+        provider = self._make_provider(files)
+        ok, etag1 = provider.upload_bytes("tok", b'[{"name": "Section"}]',
+                                          first_time=True)
+        self.assertTrue(ok, "Первая выгрузка не удалась: %s" % etag1)
+        self.assertTrue(etag1, "upload_bytes вернул пустой etag")
+        state, meta_etag, modified = provider.get_meta("tok")
+        self.assertEqual(state, "ok")
+        self.assertEqual(etag1, meta_etag,
+                         "etag upload_bytes != etag get_meta (ложный конфликт)")
+        storage.save_sync_info({"remote_modified": modified,
+                                "remote_etag": meta_etag})
+        put_state, put_etag = sync.remote_state_for_put("tok",
+                                                        provider=provider)
+        self.assertEqual((put_state, put_etag), ("same", meta_etag))
+        # вторая правка с известным etag — без RemoteChanged
+        ok, etag2 = provider.upload_bytes(
+            "tok", b'[{"name": "Section", "v": 2}]', remote_etag=meta_etag)
+        self.assertTrue(ok, "Ложный конфликт etag при обычной правке: %s" % etag2)
+        self.assertNotEqual(etag2, meta_etag)
+        state, meta_etag2, modified2 = provider.get_meta("tok")
+        self.assertEqual(etag2, meta_etag2,
+                         "etag после второй выгрузки != etag get_meta")
+        storage.save_sync_info({"remote_modified": modified2,
+                                "remote_etag": meta_etag2})
+        self.assertEqual(sync.remote_state_for_put("tok",
+                                                   provider=provider)[0], "same")
+
+    def test_e2e_off_ignores_leftover_enc_file(self):
+        """E2E выключен, но в облаке остался notes_data.enc: get_meta и
+        upload_bytes работают только с notes_data.json — остаточный .enc
+        не подменяет etag активного файла (причина ложного «etag не совпал»
+        в живом тесте NPPK1)."""
+        files = {
+            config.GDRIVE_REMOTE_FILENAME: {
+                "id": "id-json", "md5": "m-json", "version": 1,
+                "modified": "2026-01-01T00:00:00Z", "content": b"{}"},
+            config.E2E_REMOTE_FILENAME: {
+                "id": "id-enc", "md5": "m-enc", "version": 7,
+                "modified": "2026-01-02T00:00:00Z", "content": b"NPPK1..."},
+        }
+        provider = self._make_provider(files)
+        with mock.patch.object(sync, "is_e2e_enabled", return_value=False):
+            state, meta_etag, modified = provider.get_meta("tok")
+            self.assertEqual(state, "ok")
+            self.assertEqual(meta_etag, "id-json:m-json",
+                             "get_meta вернул etag остаточного .enc")
+            storage.save_sync_info({"remote_modified": modified,
+                                    "remote_etag": meta_etag})
+            # выгрузка открытого файла поверх .json — без ложного конфликта
+            ok, etag_up = provider.upload_bytes(
+                "tok", b'[{"name": "Edit"}]', remote_etag=meta_etag)
+            self.assertTrue(ok, "Ложный конфликт etag: %s" % etag_up)
+            state, meta_etag2, modified2 = provider.get_meta("tok")
+            self.assertEqual(etag_up, meta_etag2,
+                             "etag upload_bytes != etag get_meta")
+            storage.save_sync_info({"remote_modified": modified2,
+                                    "remote_etag": meta_etag2})
+            self.assertEqual(sync.remote_state_for_put("tok",
+                                                       provider=provider)[0],
+                             "same")
+
+    def test_e2e_on_uses_enc_file_consistently(self):
+        """E2E включён: upload_bytes создаёт notes_data.enc, get_meta,
+        download_bytes и remote_state_for_put работают с тем же .enc
+        (а не с оставшимся в облаке открытым notes_data.json)."""
+        files = {
+            config.GDRIVE_REMOTE_FILENAME: {
+                "id": "id-json", "md5": "m-json", "version": 1,
+                "modified": "2026-01-01T00:00:00Z", "content": b"{}"},
+        }
+        provider = self._make_provider(files)
+        with mock.patch.object(sync, "is_e2e_enabled", return_value=True), \
+                mock.patch.object(sync, "read_e2e_password",
+                                  return_value="тест-пароль"):
+            ok, etag1 = provider.upload_bytes("tok", b"NPPK1-shifrotext",
+                                              first_time=True)
+            self.assertTrue(ok, "Выгрузка .enc не удалась: %s" % etag1)
+            self.assertIn(config.E2E_REMOTE_FILENAME, files,
+                          "При включённом E2E должен создаться notes_data.enc")
+            state, meta_etag, modified = provider.get_meta("tok")
+            self.assertEqual(state, "ok")
+            self.assertEqual(etag1, meta_etag,
+                             "etag .enc из upload_bytes != etag get_meta")
+            storage.save_sync_info({"remote_modified": modified,
+                                    "remote_etag": meta_etag})
+            put_state, _put_etag = sync.remote_state_for_put(
+                "tok", provider=provider)
+            self.assertEqual(put_state, "same",
+                             "Ложный конфликт etag в режиме E2E")
+            # скачивание тоже берёт активный .enc
+            dstate, raw, dl_etag = provider.download_bytes("tok")
+            self.assertEqual(dstate, "ok")
+            self.assertEqual(raw, b"NPPK1-shifrotext")
+            self.assertEqual(dl_etag, meta_etag)
+            # вторая правка .enc — без RemoteChanged
+            ok, etag2 = provider.upload_bytes("tok", b"NPPK1-novaya-versiya",
+                                              remote_etag=meta_etag)
+            self.assertTrue(ok, "Ложный конфликт etag при правке .enc: %s"
+                            % etag2)
+            self.assertNotEqual(etag2, meta_etag)
+            state, meta_etag2, modified2 = provider.get_meta("tok")
+            self.assertEqual(etag2, meta_etag2)
+            storage.save_sync_info({"remote_modified": modified2,
+                                    "remote_etag": meta_etag2})
+            self.assertEqual(sync.remote_state_for_put("tok",
+                                                       provider=provider)[0],
+                             "same")
+
+    # ---------- регрессии живого теста на реальном Google Drive ----------
+
+    def test_gdrive_version_bump_keeps_etag_no_false_conflict(self):
+        """Фикс 29.12.2026 (баг 1): Google Drive меняет поле version при
+        внутренних операциях даже без изменения содержимого. _gdrive_etag
+        строится только по id+md5Checksum — изменение version не меняет
+        etag и не вызывает ложный конфликт «обе версии изменены»
+        в run_start_sync при пустых локальных правках."""
+        files = {config.GDRIVE_REMOTE_FILENAME: {
+            "id": "id-json", "md5": "m-json", "version": 1,
+            "modified": "2026-01-01T00:00:00Z", "content": b"{}"}}
+        provider = self._make_provider(files)
+        # version не должен участвовать в эталоне
+        e_v1 = sync._gdrive_etag({"id": "id-json", "md5Checksum": "m-json",
+                                  "version": 1})
+        e_v9 = sync._gdrive_etag({"id": "id-json", "md5Checksum": "m-json",
+                                  "version": 9})
+        self.assertEqual(e_v1, e_v9,
+                         "_gdrive_etag зависит от version — нестабильный эталон")
+        self.assertEqual(e_v1, "id-json:m-json",
+                         "Формат etag: id:md5Checksum без version")
+        storage.save_sync_info({"remote_modified": "2026-01-01T00:00:00Z",
+                                "remote_etag": e_v1})
+        # внутренняя операция Drive: version↑, содержимое не изменилось
+        files[config.GDRIVE_REMOTE_FILENAME]["version"] = 9
+        state, etag, _mod = provider.get_meta("tok")
+        self.assertEqual(state, "ok")
+        self.assertEqual(etag, e_v1,
+                         "etag изменился из-за INTERNAL-обновления version")
+        # неизменённый облачный файл не считается «изменённым»
+        event = sync.run_start_sync(
+            "tok", _sections(("Раздел", ("Заметка", "текст", 100.0))),
+            provider=provider)
+        self.assertEqual(event[0], "ready",
+                         "Ложный конфликт при неизменённом облаке: {}".format(event))
+
+    def test_e2e_mode_switch_resets_stale_etag_clean_upload(self):
+        """Фикс 29.12.2026 (баг 2): после включения/отключения E2E в файле
+        состояния остаётся старый etag от файла прежнего формата — без
+        сброса выгрузка немедленно падает с «etag не совпал»
+        (RemoteChanged). После сброса remote_etag/remote_modified и
+        выгрузки с first_time=True новый файл уходит чисто, а в файле
+        состояния сохраняется свежий etag нового файла."""
+        files = {config.GDRIVE_REMOTE_FILENAME: {
+            "id": "id-json", "md5": "m-json", "version": 1,
+            "modified": "2026-01-01T00:00:00Z", "content": b"{}"}}
+        provider = self._make_provider(files)
+        data = _sections(("Раздел", ("Заметка", "текст", 100.0)))
+        stale_etag = sync._gdrive_etag(files[config.GDRIVE_REMOTE_FILENAME])
+        stale_mod = files[config.GDRIVE_REMOTE_FILENAME]["modified"]
+
+        # --- включение E2E: в облаке только открытый notes_data.json ---
+        with mock.patch.object(sync, "is_e2e_enabled", return_value=True), \
+                mock.patch.object(sync, "read_e2e_password",
+                                  return_value="тест-пароль"):
+            # без сброса: старый etag → RemoteChanged (тот самый баг)
+            storage.save_sync_info({"remote_modified": stale_mod,
+                                    "remote_etag": stale_etag})
+            ok, msg = sync.do_upload("tok", data, provider=provider)
+            self.assertFalse(ok,
+                             "Выгрузка со старым etag обязана падать (баг)")
+            self.assertIn("etag", msg,
+                          "Ожидалось сообщение про etag: {}".format(msg))
+            self.assertNotIn(config.E2E_REMOTE_FILENAME, files,
+                             "Файл не должен перезаписываться при конфликте")
+            # сброс (как делает _e2e_resync_after_toggle) + first_time=True
+            storage.save_sync_info({"remote_etag": "", "remote_modified": ""})
+            ok, msg = sync.do_upload("tok", data, first_time=True,
+                                     provider=provider)
+            self.assertTrue(ok, "Чистая выгрузка .enc не удалась: {}".format(msg))
+            self.assertIn(config.E2E_REMOTE_FILENAME, files,
+                          "При включённом E2E должен создаться notes_data.enc")
+            _state, etag_enc, _mod_enc = provider.get_meta("tok")
+            self.assertEqual(storage.load_sync_info().get("remote_etag"),
+                             etag_enc,
+                             "В файле состояния остался старый etag")
+            self.assertEqual(
+                sync.remote_state_for_put("tok", provider=provider)[0],
+                "same", "Ложный конфликт после включения E2E")
+
+            # --- отключение E2E: устаревшее состояние от .enc ---
+            storage.save_sync_info({"remote_modified": _mod_enc,
+                                    "remote_etag": etag_enc})
+            with mock.patch.object(sync, "is_e2e_enabled",
+                                   return_value=False):
+                ok, msg = sync.do_upload("tok", data, provider=provider)
+                self.assertFalse(ok,
+                                 "Выгрузка .json с etag от .enc обязана падать")
+                storage.save_sync_info({"remote_etag": "",
+                                        "remote_modified": ""})
+                ok, msg = sync.do_upload("tok", data, first_time=True,
+                                         provider=provider)
+                self.assertTrue(ok,
+                                "Чистая выгрузка открытого файла: %s" % msg)
+                _state, etag_json, _mod2 = provider.get_meta("tok")
+                self.assertEqual(storage.load_sync_info().get("remote_etag"),
+                                 etag_json,
+                                 "После отключения E2E сохранён старый etag")
+                self.assertEqual(
+                    sync.remote_state_for_put("tok", provider=provider)[0],
+                    "same", "Ложный конфликт после отключения E2E")
+
+
 # ======================================================================
 #  Отчёт и запуск
 # ======================================================================

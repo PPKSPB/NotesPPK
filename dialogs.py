@@ -12,11 +12,11 @@
     (showinfo/showwarning/showerror, v55);
   • show_about — окно «О программе» (название, описание, версия, дата
     выпуска, стек, репозиторий; Esc/Enter — закрыть);
-  • ask_summary — сводка по обновлению с Яндекс Диска («посмотреть
-    конфликты по одному» / «оставить локальные (перезаписать ЯДиск)» /
+  • ask_summary — сводка по обновлению из облака («посмотреть
+    конфликты по одному» / «оставить локальные (перезаписать облако)» /
     «отложить (решить позже)»);
-  • ask_conflict — конфликт версий одной заметки (взять с ЯДиска /
-    оставить вашу (перезаписать ЯДиск) / отложить (решить позже));
+  • ask_conflict — конфликт версий одной заметки (взять с облака /
+    оставить вашу (перезаписать облако) / отложить (решить позже));
   • ask_delete_conflict — конфликт «удаление/правка» (v52);
   • connect_dialog — ввод OAuth-токена для подключения Яндекс Диска;
   • gdrive_connect_dialog — подключение Google Drive по OAuth 2.0 + PKCE
@@ -440,6 +440,12 @@ def rename_note_dialog(root: tk.Misc, pal: Dict[str, str],
 
 # ---------- подтверждение удаления ----------
 
+def _btn_width(text: str) -> int:
+    """Ширина кнопки в символах: не меньше 12 и с запасом к длине надписи,
+    чтобы подписи кнопок не обрезались (фикс 29.12.2026)."""
+    return max(12, len(text) + 4)
+
+
 def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
                 ok_text: Optional[str] = None, loc=None,
                 yes_text: Optional[str] = None,
@@ -491,9 +497,11 @@ def ask_confirm(root: tk.Misc, pal: Dict[str, str], title: str, question: str,
     # «ok_text» слева от неё: стандарт Windows [ok_text] [Отмена]
     # (v58, шаг 2: «Отмена» — из локализации dlg.btn.cancel;
     #  шаг 3.4b: подписи могут переопределяться через yes_text/no_text)
+    # фикс 29.12.2026: ширина — по длине надписи, ничего не обрезается
     tk.Button(box, text=label_cancel,
-              width=12, command=no).pack(side="right")
-    tk.Button(box, text=label_ok, width=12, command=yes).pack(side="right", padx=(0, 8))
+              width=_btn_width(label_cancel), command=no).pack(side="right")
+    tk.Button(box, text=label_ok, width=_btn_width(label_ok),
+              command=yes).pack(side="right", padx=(0, 8))
     win.bind("<Escape>", lambda e: no())  # Esc — «Отмена», как в остальных диалогах
     win.bind("<Return>", lambda e: yes())
     win.protocol("WM_DELETE_WINDOW", no)
@@ -545,7 +553,8 @@ def show_message(root: tk.Misc, pal: Dict[str, str], title: str, message: str,
     def close(_e=None):
         win.destroy()
 
-    ttk.Button(row, text=ok_text, command=close).pack()
+    ttk.Button(row, text=ok_text, width=_btn_width(ok_text),
+               command=close).pack()
     win.bind("<Return>", close)     # Enter — «ok_text»
     win.bind("<Escape>", close)     # Esc — закрыть
     win.protocol("WM_DELETE_WINDOW", close)
@@ -627,7 +636,8 @@ def show_about(root: tk.Misc, pal: Dict[str, str], loc=None) -> None:
     def close(_e=None):
         win.destroy()
 
-    ttk.Button(btn_bar, text=_tr(loc, "dlg.btn.close"), width=11,
+    ttk.Button(btn_bar, text=_tr(loc, "dlg.btn.close"),
+               width=_btn_width(_tr(loc, "dlg.btn.close")),
                command=close).pack(side="right")
 
     win.protocol("WM_DELETE_WINDOW", close)
@@ -645,16 +655,19 @@ def show_about(root: tk.Misc, pal: Dict[str, str], loc=None) -> None:
     root.focus_set()                # фокус назад в главное окно после диалога
 
 
-# ---------- диалоги слияния с Яндекс Диска ----------
+# ---------- диалоги слияния с облаком ----------
 
 def ask_summary(root: tk.Misc, pal: Dict[str, str],
                 n_all: int, n_conf: int, n_del: int = 0,
-                loc=None) -> Optional[str]:
+                loc=None, cloud_name: str = "") -> Optional[str]:
     """Сводка по обновлению: что затронуто и как быть с конфликтами.
     Возвращает each / local / defer (Esc и крестик — defer).
-    Тексты — из локализации dlg.summary.* (v58, шаг 2)."""
+    Тексты — из локализации dlg.summary.* (v58, шаг 2).
+    Правка 29.12.2026: cloud_name — имя активного провайдера для
+    плейсхолдера {name}; при пустом значении подстановка отключается."""
     win = tk.Toplevel(root)
-    win.title(_tr(loc, "dlg.summary.title"))
+    kw = {"name": cloud_name} if cloud_name else {}
+    win.title(_tr(loc, "dlg.summary.title", **kw))
     win.transient(root)
     win.grab_set()
     win.resizable(False, False)
@@ -666,10 +679,10 @@ def ask_summary(root: tk.Misc, pal: Dict[str, str],
     head += _tr(loc, "dlg.summary.footer")
     tk.Label(frm, justify="left", wraplength=430,
              text=head).pack(anchor="w")
-    # v55 (задача 1): пояснение разницы между перезаписью ЯДиска и паузой
+    # v55 (задача 1): пояснение разницы между перезаписью облака и паузой
     # (v58, шаг 2: пояснение — dlg.summary.hint)
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
-             text=_tr(loc, "dlg.summary.hint")
+             text=_tr(loc, "dlg.summary.hint", **kw)
              ).pack(anchor="w", pady=(8, 0))
     box = tk.Frame(frm)
     box.pack(fill="x", pady=(10, 0))
@@ -678,11 +691,15 @@ def ask_summary(root: tk.Misc, pal: Dict[str, str],
         choice["v"] = v
         win.destroy()
     # v55 (задача 1): ширины кнопок — по длине текста, ничего не обрезается
-    tk.Button(box, text=_tr(loc, "dlg.summary.btn.each"), width=31,
+    # (фикс 29.12.2026: единый хелпер _btn_width вместо ручных чисел)
+    _each = _tr(loc, "dlg.summary.btn.each")
+    _local = _tr(loc, "dlg.summary.btn.local", **kw)
+    _defer = _tr(loc, "dlg.btn.defer")
+    tk.Button(box, text=_each, width=_btn_width(_each),
               command=lambda: pick("each")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text=_tr(loc, "dlg.summary.btn.local"), width=41,
+    tk.Button(box, text=_local, width=_btn_width(_local),
               command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text=_tr(loc, "dlg.btn.defer"), width=25,
+    tk.Button(box, text=_defer, width=_btn_width(_defer),
               command=lambda: pick("defer")).pack(side="left")
     # v51: Esc и крестик — «Отложить (решить позже)», как и в диалоге
     # конфликта; раньше крестик молча оставлял локальные версии
@@ -698,11 +715,13 @@ def ask_summary(root: tk.Misc, pal: Dict[str, str],
 def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
                  local_note: Dict[str, Any],
                  remote_note: Dict[str, Any],
-                 loc=None) -> Optional[str]:
+                 loc=None, cloud_name: str = "") -> Optional[str]:
     """Диалог по одной заметке — утверждённая формулировка (вариант 3).
     Возвращает remote / local / defer (Esc и крестик — defer).
-    Тексты — из локализации dlg.conflict.* (v58, шаг 2)."""
+    Тексты — из локализации dlg.conflict.* (v58, шаг 2).
+    Правка 29.12.2026: cloud_name — имя активного провайдера для {name}."""
     sect, title = key
+    kw = {"name": cloud_name} if cloud_name else {}
     win = tk.Toplevel(root)
     win.title(_tr(loc, "dlg.conflict.title"))
     win.transient(root)
@@ -711,7 +730,8 @@ def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
     frm = tk.Frame(win, padx=14, pady=12)
     frm.pack(fill="both", expand=True)
     tk.Label(frm, justify="left", wraplength=430,
-             text=_tr(loc, "dlg.conflict.text", title=title)).pack(anchor="w")
+             text=_tr(loc, "dlg.conflict.text", title=title,
+                      **kw)).pack(anchor="w")
     def fmt(ts):
         try:
             return time.strftime("%d.%m.%Y %H:%M", time.localtime(ts))
@@ -720,7 +740,7 @@ def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
     tk.Label(frm, justify="left", anchor="w", font=FONT_MONO_DIALOG,
              text=_tr(loc, "dlg.conflict.dates",
                       remote=fmt(remote_note.get("modified")),
-                      local=fmt(local_note.get("modified")))).pack(
+                      local=fmt(local_note.get("modified")), **kw)).pack(
         anchor="w", pady=(8, 2))
     tk.Label(frm, justify="left",
              text=_tr(loc, "dlg.conflict.question")).pack(anchor="w", pady=(6, 8))
@@ -731,15 +751,19 @@ def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
         choice["v"] = v
         win.destroy()
     # v55 (задача 1): ширины кнопок — по длине текста, ничего не обрезается
-    tk.Button(box, text=_tr(loc, "dlg.conflict.btn.remote"), width=28,
+    # (фикс 29.12.2026: единый хелпер _btn_width вместо ручных чисел)
+    _remote = _tr(loc, "dlg.conflict.btn.remote", **kw)
+    _local = _tr(loc, "dlg.conflict.btn.local", **kw)
+    _defer = _tr(loc, "dlg.btn.defer")
+    tk.Button(box, text=_remote, width=_btn_width(_remote),
               command=lambda: pick("remote")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text=_tr(loc, "dlg.conflict.btn.local"), width=38,
+    tk.Button(box, text=_local, width=_btn_width(_local),
               command=lambda: pick("local")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text=_tr(loc, "dlg.btn.defer"), width=25,
+    tk.Button(box, text=_defer, width=_btn_width(_defer),
               command=lambda: pick("defer")).pack(side="left")
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
-             text=(_tr(loc, "dlg.conflict.hint1") + "\n"
-                   + _tr(loc, "dlg.conflict.hint2") + "\n"
+             text=(_tr(loc, "dlg.conflict.hint1", **kw) + "\n"
+                   + _tr(loc, "dlg.conflict.hint2", **kw) + "\n"
                    + _tr(loc, "dlg.defer.hint"))).pack(anchor="w", pady=(10, 0))
     win.bind("<Escape>", lambda e: pick("defer"))  # v51: Esc — как «Отложить»
     retheme_dialog(win, pal)
@@ -752,13 +776,15 @@ def ask_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
 def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str],
                         kind: str,
                         remote_note: Dict[str, Any],
-                        loc=None) -> Optional[str]:
+                        loc=None, cloud_name: str = "") -> Optional[str]:
     """Диалог конфликта «удаление/правка» (v52). kind:
-    deleted_there — заметка удалена на Яндекс Диске, здесь изменена;
-    deleted_here — заметка удалена здесь, на Яндекс Диске изменена.
+    deleted_there — заметка удалена в облаке, здесь изменена;
+    deleted_here — заметка удалена здесь, в облаке изменена.
     Возвращает restore / delete / defer (Esc и крестик — defer).
-    Тексты — из локализации dlg.dconflict.* (v58, шаг 2)."""
+    Тексты — из локализации dlg.dconflict.* (v58, шаг 2).
+    Правка 29.12.2026: cloud_name — имя активного провайдера для {name}."""
     sect, title = key
+    kw = {"name": cloud_name} if cloud_name else {}
     win = tk.Toplevel(root)
     win.title(_tr(loc, "dlg.dconflict.title"))
     win.transient(root)
@@ -767,16 +793,16 @@ def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str]
     frm = tk.Frame(win, padx=14, pady=12)
     frm.pack(fill="both", expand=True)
     if kind == "deleted_here":
-        head = _tr(loc, "dlg.dconflict.text_here", title=title)
+        head = _tr(loc, "dlg.dconflict.text_here", title=title, **kw)
         btn_keep, val_keep = _tr(loc, "dlg.dconflict.btn.restore"), "restore"
-        hint = (_tr(loc, "dlg.dconflict.hint1_restore") + "\n"
-                + _tr(loc, "dlg.dconflict.hint2_restore") + "\n"
+        hint = (_tr(loc, "dlg.dconflict.hint1_restore", **kw) + "\n"
+                + _tr(loc, "dlg.dconflict.hint2_restore", **kw) + "\n"
                 + _tr(loc, "dlg.defer.hint"))
     else:
-        head = _tr(loc, "dlg.dconflict.text_there", title=title)
+        head = _tr(loc, "dlg.dconflict.text_there", title=title, **kw)
         btn_keep, val_keep = _tr(loc, "dlg.dconflict.btn.keep"), "keep"
-        hint = (_tr(loc, "dlg.dconflict.hint1_keep") + "\n"
-                + _tr(loc, "dlg.dconflict.hint2_keep") + "\n"
+        hint = (_tr(loc, "dlg.dconflict.hint1_keep", **kw) + "\n"
+                + _tr(loc, "dlg.dconflict.hint2_keep", **kw) + "\n"
                 + _tr(loc, "dlg.defer.hint"))
     tk.Label(frm, justify="left", wraplength=430, text=head).pack(anchor="w")
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
@@ -787,12 +813,14 @@ def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str]
     def pick(v):
         choice["v"] = v
         win.destroy()
-    tk.Button(box, text=btn_keep, width=20,
+    tk.Button(box, text=btn_keep, width=_btn_width(btn_keep),
               command=lambda: pick(val_keep)).pack(side="left", padx=(0, 6))
-    tk.Button(box, text=_tr(loc, "dlg.btn.delete"), width=12,
+    tk.Button(box, text=_tr(loc, "dlg.btn.delete"),
+              width=_btn_width(_tr(loc, "dlg.btn.delete")),
               command=lambda: pick("delete")).pack(side="left", padx=(0, 6))
     # v55 (задача 1): «Отложить (решить позже)» — пауза, а не перезапись
-    tk.Button(box, text=_tr(loc, "dlg.btn.defer"), width=25,
+    tk.Button(box, text=_tr(loc, "dlg.btn.defer"),
+              width=_btn_width(_tr(loc, "dlg.btn.defer")),
               command=lambda: pick("defer")).pack(side="left")
     win.bind("<Escape>", lambda e: pick("defer"))  # v51-стиль: Esc — как «Отложить»
     retheme_dialog(win, pal)
@@ -803,25 +831,27 @@ def ask_delete_conflict(root: tk.Misc, pal: Dict[str, str], key: Tuple[str, str]
 
 
 def ask_no_baseline(root: tk.Misc, pal: Dict[str, str],
-                    loc=None) -> Optional[str]:
-    """Первая сверка с Яндекс Диском (v55, баг 2): на облаке уже есть
+                    loc=None, cloud_name: str = "") -> Optional[str]:
+    """Первая сверка с облаком (v55, баг 2): на облаке уже есть
     заметки, а локальная база ни разу не сверялась — собственное окно
     вместо системного messagebox (тот же стиль, что у ask_summary /
     ask_conflict). Возвращает download / upload / defer (Esc и крестик —
-    defer: синхронизация приостановлена без изменения данных)."""
+    defer: синхронизация приостановлена без изменения данных).
+    Правка 29.12.2026: cloud_name — имя активного провайдера для {name}."""
+    kw = {"name": cloud_name} if cloud_name else {}
     win = tk.Toplevel(root)
-    win.title(_tr(loc, "dlg.no_baseline.title"))
+    win.title(_tr(loc, "dlg.no_baseline.title", **kw))
     win.transient(root)
     win.grab_set()
     win.resizable(False, False)
     frm = tk.Frame(win, padx=14, pady=12)
     frm.pack(fill="both", expand=True)
     tk.Label(frm, justify="left", wraplength=430,
-             text=_tr(loc, "dlg.no_baseline.text")).pack(anchor="w")
+             text=_tr(loc, "dlg.no_baseline.text", **kw)).pack(anchor="w")
     # пояснение разницы между тремя действиями (v55, баг 2; v58 — dlg.no_baseline.hint*)
     tk.Label(frm, justify="left", wraplength=430, fg=pal["hint_fg"],
-             text=(_tr(loc, "dlg.no_baseline.hint1") + "\n"
-                   + _tr(loc, "dlg.no_baseline.hint2") + "\n"
+             text=(_tr(loc, "dlg.no_baseline.hint1", **kw) + "\n"
+                   + _tr(loc, "dlg.no_baseline.hint2", **kw) + "\n"
                    + _tr(loc, "dlg.no_baseline.hint3"))
              ).pack(anchor="w", pady=(8, 0))
     box = tk.Frame(frm)
@@ -831,11 +861,15 @@ def ask_no_baseline(root: tk.Misc, pal: Dict[str, str],
         choice["v"] = v
         win.destroy()
     # v55 (баг 2): ширины кнопок — по длине текста, ничего не обрезается
-    tk.Button(box, text=_tr(loc, "dlg.no_baseline.btn.download"), width=43,
+    # (фикс 29.12.2026: единый хелпер _btn_width вместо ручных чисел)
+    _download = _tr(loc, "dlg.no_baseline.btn.download", **kw)
+    _upload = _tr(loc, "dlg.no_baseline.btn.upload", **kw)
+    _defer = _tr(loc, "dlg.no_baseline.btn.defer")
+    tk.Button(box, text=_download, width=_btn_width(_download),
               command=lambda: pick("download")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text=_tr(loc, "dlg.no_baseline.btn.upload"), width=41,
+    tk.Button(box, text=_upload, width=_btn_width(_upload),
               command=lambda: pick("upload")).pack(side="left", padx=(0, 6))
-    tk.Button(box, text=_tr(loc, "dlg.no_baseline.btn.defer"), width=28,
+    tk.Button(box, text=_defer, width=_btn_width(_defer),
               command=lambda: pick("defer")).pack(side="left")
     # Esc и крестик — «Отложить», как в остальных диалогах слияния (v51-стиль)
     win.protocol("WM_DELETE_WINDOW", lambda: pick("defer"))

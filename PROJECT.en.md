@@ -32,10 +32,20 @@ implemented and verified; 30 isolated automated tests added
 Forest-ttk-theme integrated (author rdbende, MIT) with the three
 themes synced with LauncherPPK; the standalone dist\NotesPPK.exe
 build successfully created and verified (PyInstaller 6.22.3,
-~13.07 MB). Next in the plans: a live Google Drive test after
-registering a foreign Google account for the OAuth Client ID, and
-replacing the totoro.ico placeholder with the official NotesPPK.ico
-icon.
+~13.07 MB). Next in the plans: replacing the totoro.ico
+placeholder with the official NotesPPK.ico icon.
+
+Updated: 29.12.2026 — the Google Drive + E2E (NPPK1) live test is
+closed: bugs found during the live run are fixed — _gdrive_etag is
+now built only from id:md5Checksum (the unstable version field is
+excluded), delete_cloud_file accepts a filename= parameter (exactly
+one file is removed), the stale .enc etag is reset when toggling E2E
+and the encryption menu item is refreshed after the toggle; the
+hardcoded "Yandex.Disk" name is fully removed from progress banners
+and conflict dialogs. The final read-only cloud check confirmed the
+sync: appDataFolder holds the up-to-date notes_data.json (25,761
+bytes); E2E was switched off after the test. 38 automated tests —
+all PASS; the standalone dist\NotesPPK.exe was rebuilt.
 
 ## Status
 

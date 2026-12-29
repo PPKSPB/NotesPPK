@@ -683,6 +683,74 @@ class NotesPPKUiAudit(unittest.TestCase):
             "— устаревший фон перебил новую тему".format(
                 status_bg, night_pal["win_bg"]))
 
+    # ---------- 3а. пункт меню E2E-шифрования (регрессия 30.12.2026) ----
+
+    def _sync_menu_labels(self):
+        """Тексты всех command-пунктов подменю «Синхронизация» (cascade
+        «menu.sync» внутри меню кнопки «Опции»). Обход — через Tcl-вызовы
+        к существующим меню, без создания лишних виджетов."""
+        app = self.app
+        options_menu = str(app.options_btn.cget("menu"))
+        count = int(self.root.tk.call(options_menu, "index", "end"))
+        for i in range(count):
+            if self.root.tk.call(options_menu, "type", i) != "cascade":
+                continue
+            if str(self.root.tk.call(options_menu, "entrycget", i,
+                                     "-label")) != app.tr("menu.sync"):
+                continue
+            sub = str(self.root.tk.call(options_menu, "entrycget", i,
+                                        "-menu"))
+            return [str(self.root.tk.call(sub, "entrycget", j, "-label"))
+                    for j in range(int(self.root.tk.call(sub, "index", "end")))
+                    if self.root.tk.call(sub, "type", j) == "command"]
+        return []
+
+    def test_e2e_menu_item_label(self):
+        """Регрессия 30.12.2026: подпись пункта E2E-шифрования в меню
+        «Синхронизация» всегда соответствует is_e2e_enabled(): выключено —
+        «Включить шифрование облака…» (e2e.menu_enable), включено —
+        «Отключить шифрование облака…» (e2e.menu_disable), и меню
+        перестраивается сразу после переключения (раньше подпись оставалась
+        устаревшей до перезапуска приложения)."""
+        app = self.app
+        enable_label = app.tr("e2e.menu_enable")
+        disable_label = app.tr("e2e.menu_disable")
+
+        # 1) флаг выключен — пункт показывает «Включить…»
+        with mock.patch.object(note_app_v60, "is_e2e_enabled",
+                               return_value=False):
+            app.build_sync_menu()
+            labels = self._sync_menu_labels()
+            self.assertIn(enable_label, labels)
+            self.assertNotIn(disable_label, labels)
+
+        # 2) флаг включён — пункт показывает «Отключить…»
+        with mock.patch.object(note_app_v60, "is_e2e_enabled",
+                               return_value=True):
+            app.build_sync_menu()
+            labels = self._sync_menu_labels()
+            self.assertIn(disable_label, labels)
+            self.assertNotIn(enable_label, labels)
+
+        # 3) включение через _toggle_e2e_encryption (реальный флаг пишется
+        #    в изолированный app_settings.json): меню перестроено сразу —
+        #    пункт показывает «Отключить…»
+        with mock.patch.object(note_app_v60, "e2e_setup_dialog",
+                               return_value="тест-пароль"), \
+                mock.patch.object(note_app_v60, "save_e2e_password",
+                                  return_value=None):
+            app._toggle_e2e_encryption()
+        self.assertTrue(storage.is_e2e_enabled())
+        self.assertIn(disable_label, self._sync_menu_labels())
+
+        # 4) отключение через _toggle_e2e_encryption: меню перестроено —
+        #    пункт снова показывает «Включить…»
+        with mock.patch.object(note_app_v60, "ask_confirm",
+                               return_value=True):
+            app._toggle_e2e_encryption()
+        self.assertFalse(storage.is_e2e_enabled())
+        self.assertIn(enable_label, self._sync_menu_labels())
+
     # ---------- 4. диалоги: геометрия, кнопки, Esc ----------------------
 
     def _run_dialog(self, name, func):
@@ -739,15 +807,15 @@ class NotesPPKUiAudit(unittest.TestCase):
                 root, pal, "Информация", "Сообщение для проверки", loc=loc)),
             ("show_about", lambda: dialogs.show_about(root, pal, loc=loc)),
             ("ask_summary", lambda: dialogs.ask_summary(
-                root, pal, 5, 2, 1, loc=loc)),
+                root, pal, 5, 2, 1, loc=loc, cloud_name="Google Drive")),
             ("ask_conflict", lambda: dialogs.ask_conflict(
                 root, pal, ("Раздел A", "Заметка"), note_local, note_remote,
-                loc=loc)),
+                loc=loc, cloud_name="Google Drive")),
             ("ask_delete_conflict", lambda: dialogs.ask_delete_conflict(
                 root, pal, ("Раздел A", "Заметка"), "deleted_there",
-                note_remote, loc=loc)),
+                note_remote, loc=loc, cloud_name="Google Drive")),
             ("ask_no_baseline", lambda: dialogs.ask_no_baseline(
-                root, pal, loc=loc)),
+                root, pal, loc=loc, cloud_name="Google Drive")),
             ("connect_dialog", lambda: dialogs.connect_dialog(
                 root, pal, lambda: None, loc=loc)),
             ("gdrive_connect_dialog", lambda: dialogs.gdrive_connect_dialog(
@@ -774,6 +842,117 @@ class NotesPPKUiAudit(unittest.TestCase):
                 rec["order_ok"], False,
                 "Диалог «{}»: кнопка отмены не крайняя справа. Кнопки: "
                 "{}".format(name, rec["buttons"]))
+            # правка 29.12.2026: при активном провайдере Google Drive в
+            # диалогах сверки/конфликтов не должно быть «Яндекс»/«Yandex»
+            if name in ("ask_summary", "ask_conflict",
+                        "ask_delete_conflict", "ask_no_baseline"):
+                texts = ([rec["title"]]
+                         + [t for t, _x in rec["buttons"]])
+                for text in texts:
+                    low = (text or "").lower()
+                    self.assertNotIn(
+                        "яндекс", low,
+                        "Диалог «{}» при Google Drive упоминает Яндекс: "
+                        "{}".format(name, text))
+                    self.assertNotIn(
+                        "yandex", low,
+                        "Диалог «{}» при Google Drive упоминает Yandex: "
+                        "{}".format(name, text))
+
+    def test_gdrive_provider_no_yandex_mentions(self):
+        """Правка 29.12.2026: при активном провайдере Google Drive ключи
+        локализации баннеров/статусов и диалоги сверки/конфликтов не
+        содержат «Яндекс»/«Yandex» (имя провайдера передаётся через
+        {name}); меню подключения/переключения Яндекс.Диска — исключение."""
+        app, root = self.app, self.root
+        app.switch_language("ru")
+        with mock.patch.object(note_app_v60, "get_cloud_provider_id",
+                              return_value=config.PROVIDER_GDRIVE):
+            gdrive_name = app._cloud_name()
+            self.assertEqual(gdrive_name, "Google Drive")
+            # 1) ключи баннеров/статусов без «Яндекс»/«Yandex»
+            banned = []
+            for lang in ("ru", "en"):
+                strings = localization.BUILTIN_LOCALIZATIONS[lang]["strings"]
+                for key, value in strings.items():
+                    # меню подключения/переключения конкретного провайдера
+                    # и его диалог подключения — легитимные упоминания
+                    if key in ("cloud.yandex", "cloud.switch_to_yandex",
+                               "dlg.connect.title", "dlg.connect.instructions",
+                               "dlg.connect.btn.get_token",
+                               "dlg.connect.empty_msg"):
+                        continue
+                    low = str(value).lower()
+                    if "яндекс" in low or "yandex" in low:
+                        banned.append((lang, key))
+            self.assertEqual(
+                banned, [],
+                "Ключи локализации с упоминанием Яндекса вне меню "
+                "подключения: {}".format(banned))
+            # 2) баннеры процесса синхронизации — имя активного провайдера
+            for key in ("banner.checking", "banner.uploading",
+                        "banner.downloading", "banner.download_notes",
+                        "banner.no_token", "banner.token_invalid"):
+                text = app.tr(key, name=gdrive_name)
+                low = text.lower()
+                self.assertNotIn(
+                    "яндекс", low,
+                    "Баннер {} упоминает Яндекс при Google Drive: "
+                    "{}".format(key, text))
+                self.assertNotIn(
+                    "yandex", low,
+                    "Баннер {} упоминает Yandex при Google Drive: "
+                    "{}".format(key, text))
+            # 3) диалоги конфликтов при Google Drive — без «Яндекс»/«Yandex»
+            pal = config.THEMES["standard"]
+            now = time.time()
+            dialogs_cases = [
+                ("ask_summary", lambda: dialogs.ask_summary(
+                    root, pal, 5, 2, 1, loc=app.loc,
+                    cloud_name=gdrive_name)),
+                ("ask_conflict", lambda: dialogs.ask_conflict(
+                    root, pal, ("Раздел A", "Заметка"),
+                    {"title": "Заметка", "modified": now + 1.0},
+                    {"title": "Заметка", "modified": now},
+                    loc=app.loc, cloud_name=gdrive_name)),
+                ("ask_delete_conflict", lambda: dialogs.ask_delete_conflict(
+                    root, pal, ("Раздел A", "Заметка"), "deleted_there",
+                    {"title": "Заметка", "modified": now},
+                    loc=app.loc, cloud_name=gdrive_name)),
+                ("ask_no_baseline", lambda: dialogs.ask_no_baseline(
+                    root, pal, loc=app.loc, cloud_name=gdrive_name)),
+            ]
+            for name, func in dialogs_cases:
+                rec = {"name": name, "title": "", "buttons": [],
+                       "order_ok": None, "raw_keys": [], "esc_closed": None}
+                AUDIT["dialogs"].append(rec)
+                self._current_rec = rec
+                try:
+                    func()
+                finally:
+                    self._current_rec = None
+                    # тексты диалога инспектирует _audit_wait_window
+                    # (патч tk.Misc.wait_window) — здесь проверяем только
+                    # заголовок и подписи кнопок
+                    for text in ([rec["title"]]
+                                 + [t for t, _x in rec["buttons"]]):
+                        low = (text or "").lower()
+                        self.assertNotIn(
+                            "яндекс", low,
+                            "Диалог «{}» при Google Drive упоминает "
+                            "Яндекс: {}".format(name, text))
+                        self.assertNotIn(
+                            "yandex", low,
+                            "Диалог «{}» при Google Drive упоминает "
+                            "Yandex: {}".format(name, text))
+                    # страховка: уничтожить оставшиеся окна диалога
+                    for w in walk_widgets(root):
+                        try:
+                            if (w.winfo_exists() and isinstance(w, tk.Toplevel)
+                                    and w is not root):
+                                w.destroy()
+                        except tk.TclError:
+                            pass
 
     # ---------- 5. разделы, заметки, поиск, перенос ---------------------
 
